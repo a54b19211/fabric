@@ -70,3 +70,13 @@ def test_every_entry_has_a_list_spec():
     for site in ("cde_xxgk", "cde_gs", "cde_ftjpz"):
         profile = SITE_PROFILES[site]
         assert set(profile["start_urls"]) == set(profile["json_lists"])
+
+
+def test_normalized_companies_class_and_misplaced_type():
+    got = cde_lists.normalized({"企业名称": "Sanofi Winthrop Industrie;SANOFI WINTHROP INDUSTRIE；SANOFI S.r.l.;/;",
+                                "注册分类": "化学药品5.1类"})
+    assert got == {"companies": ["Sanofi Winthrop Industrie", "SANOFI S.r.l."], "registration_class": "5.1"}
+    assert cde_lists.normalized({"上市许可持有人": "— — — —;PTC"})["companies"] == ["PTC"]
+    assert cde_lists.normalized({"注册分类": "4类"})["registration_class"] == "4"
+    assert cde_lists.normalized({"药品类型": "", "申请类型": "生物制品"})["warnings"] == [
+        "药品类型为空", "申请类型里写的是药品类型：生物制品"]

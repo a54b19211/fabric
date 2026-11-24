@@ -18,6 +18,6 @@ CONFIG = {
         "next_btn_selector": "a.layui-laypage-next:not(.layui-disabled)",
     },
     "json_lists": {
-        _CONDITIONAL: {"name": "附条件批准上市品种", "api": "getFtjpzqdList", "row": cde_lists.conditional_row},
+        _CONDITIONAL: {"name": "附条件批准上市品种", "api": "getFtjpzqdList", "extra": cde_lists.normalized, "row": cde_lists.conditional_row},
     },
 }

@@ -106,3 +106,38 @@ def conditional_row(row):
         fields[f"适应症{n}"] = _text(item.get("instruction")) + ("（" + "，".join(p for p in parts if p) + "）"
                                                                 if any(parts) else "")
     return f"{name}|{holder}", f"附条件批准上市品种：{name}（{holder}）", max(dates, default=""), fields
+
+
+# ── 规范化字段（原值不动，另出一份，进 extra）──────────────────────────────────────────
+_COMPANY_SPLIT = re.compile(r"[;；]")
+_NO_COMPANY = re.compile(r"^[\s/／—\-–]*$")  # “/”“— — — —”：站上表示“无”的占位
+_CLASS = re.compile(r"(\d+(?:\.\d+)*)\s*类?")
+_DRUG_TYPES = ("化药", "中药", "治疗用生物制品", "预防用生物制品", "生物制品", "体外诊断试剂", "体外试剂")
+
+
+def normalized(fields: dict) -> dict:
+    """企业/申请人/持有人拆成列表（去占位、去重，不分大小写）；注册分类取出数字代码（“化学药品5.1类”→“5.1”）；
+    药品类型空着、类型写进了别的列（站上错位，审计 #7）的，记 warnings，值不改。"""
+    out = {}
+    for name in ("企业名称", "申请人", "注册申请人", "上市许可持有人"):
+        if fields.get(name):
+            seen, companies = set(), []
+            for part in _COMPANY_SPLIT.split(fields[name]):
+                part = part.strip()
+                if part and not _NO_COMPANY.match(part) and part.casefold() not in seen:
+                    seen.add(part.casefold())
+                    companies.append(part)
+            out["companies"] = companies
+            break
+    match = _CLASS.search(fields.get("注册分类") or "")
+    if match:
+        out["registration_class"] = match.group(1)
+    warnings = []
+    if "药品类型" in fields and not fields["药品类型"]:
+        warnings.append("药品类型为空")
+    for name in ("申请类型", "注册分类"):
+        if fields.get(name) in _DRUG_TYPES:
+            warnings.append(f"{name}里写的是药品类型：{fields[name]}")
+    if warnings:
+        out["warnings"] = warnings
+    return out

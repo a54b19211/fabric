@@ -22,12 +22,12 @@ CONFIG = {
         "next_btn_selector": "a.layui-laypage-next:not(.layui-disabled)",
     },
     "json_lists": {
-        _BREAKTHROUGH: {"name": "突破性治疗品种", "api": "getBreakthroughCureList", "row": cde_lists.breakthrough_row},
+        _BREAKTHROUGH: {"name": "突破性治疗品种", "api": "getBreakthroughCureList", "extra": cde_lists.normalized, "row": cde_lists.breakthrough_row},
         _BREAKTHROUGH + "#拟公示": {"name": "突破性治疗品种", "api": "getBreakthroughCureList",
-                                 "tab": "拟突破性治疗品种", "row": cde_lists.breakthrough_row},
-        _PRIORITY: {"name": "优先审评品种", "api": "getPriorityApprovalList", "row": cde_lists.priority_row},
+                                 "tab": "拟突破性治疗品种", "extra": cde_lists.normalized, "row": cde_lists.breakthrough_row},
+        _PRIORITY: {"name": "优先审评品种", "api": "getPriorityApprovalList", "extra": cde_lists.normalized, "row": cde_lists.priority_row},
         _PRIORITY + "#拟公示": {"name": "优先审评品种", "api": "getPriorityApprovalList",
-                             "tab": "拟优先审评品种公示", "row": cde_lists.priority_row},
-        _PROTECTION: {"name": "药品试验数据保护", "api": "getYpsysjbhpzList", "row": cde_lists.data_protection_row},
+                             "tab": "拟优先审评品种公示", "extra": cde_lists.normalized, "row": cde_lists.priority_row},
+        _PROTECTION: {"name": "药品试验数据保护", "api": "getYpsysjbhpzList", "extra": cde_lists.normalized, "row": cde_lists.data_protection_row},
     },
 }

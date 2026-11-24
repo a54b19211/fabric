@@ -16,6 +16,7 @@
       selects    {第几个下拉框: 选项值}，在读之前选好（受理品种的年度选“全部”是 {0: ""}），选完点 submit
       submit     查询按钮（默认 button.searchBtn）
       row        函数：一行 JSON → (身份, 标题, 日期, 正文字段 {中文名: 值})；身份为空的行不出记录
+      extra      函数（可不给）：正文字段 → 规范化字段，进记录的 extra
 入口网址可以带 “#…” 区分同一页面的不同页签，打开时去掉。
 """
 
@@ -147,6 +148,7 @@ class JsonListDriver(JsClickDriver):
                                 "summary": "", "fields": fields, "raw": row},
             "parse_method": "json_row",
             "attachment_links": [],
+            "extra": (self.spec.get("extra") or (lambda f: {}))(fields),  # 规范化字段（站点配置给出），原值不动
             "source_url": self.start_url,
             "source_site": self.site_key,
         }

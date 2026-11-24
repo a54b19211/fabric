@@ -11,7 +11,7 @@ _IMPLIED = _BASE + "4b5255eb0a84820cef4ca3e8b6bbe20c"        # 临床试验默�
 # 受理品种按年度读：页面默认是今年（日常刷新读这个入口）；往年各一个入口（网址带 #年度），历史回填一个一个读。
 # 不选“全部”：站点按全部年度查要 20 秒以上才回（2026-11-24 实测），压对方的库。
 _YEARS = ["2015及以前", *map(str, range(2016, date.today().year))]
-_ACCEPTANCE_SPEC = {"name": "受理品种信息", "api": "getMenuListHc", "row": cde_lists.acceptance_row}
+_ACCEPTANCE_SPEC = {"name": "受理品种信息", "api": "getMenuListHc", "extra": cde_lists.normalized, "row": cde_lists.acceptance_row}
 
 CONFIG = {
     # ── 爬虫参数 ──
@@ -29,6 +29,6 @@ CONFIG = {
     "json_lists": {
         _ACCEPTANCE: _ACCEPTANCE_SPEC,
         **{f"{_ACCEPTANCE}#{year}": {**_ACCEPTANCE_SPEC, "selects": {0: year}} for year in _YEARS},
-        _IMPLIED: {"name": "临床试验默示许可", "api": "getCliniCalList", "row": cde_lists.implied_license_row},
+        _IMPLIED: {"name": "临床试验默示许可", "api": "getCliniCalList", "extra": cde_lists.normalized, "row": cde_lists.implied_license_row},
     },
 }
