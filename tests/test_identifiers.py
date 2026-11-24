@@ -44,7 +44,7 @@ def assert_offsets(text):
 
 
 def test_processor_version():
-    assert ids.PROCESSOR_VERSION == "datafabric.identifiers.v3"
+    assert ids.PROCESSOR_VERSION == "datafabric.identifiers.v4"
 
 
 # ---------- NCT ----------
@@ -200,6 +200,8 @@ def test_cde_acceptance_standalone_and_labelled():
     # 紧贴中文、不是独立词：要靠前面的“受理号”撑腰
     assert hits("受理号为CXSL2300456的上市申请") == [("cde_acceptance", "CXSL2300456")]
     assert hits("本次受理号：JYHB2200345号") == [("cde_acceptance", "JYHB2200345")]
+    assert hits("受理号 JTS2600184、JTH2600021") == [
+        ("cde_acceptance", "JTS2600184"), ("cde_acceptance", "JTH2600021")]
 
 
 @pytest.mark.parametrize("text", [
