@@ -265,6 +265,69 @@ def _page_fonts(page) -> dict:
         return {}
 
 
+# 字体 ToUnicode 表里括号、书名号记错（B11 #14，Word 导出的仿宋_GB2312 子集）：c9058462 把“（”的字形记成空格
+# （`<010F> <0110> [<0020> <FF09>]`），9a11c089 把“《”记成空格；de00bb49 把空格字形 CID 3 记成“（”（多出“（（”）。
+_CLOSE_TO_OPEN = {"）": "（", "》": "《", "〕": "〔", "】": "【", "〉": "〈", "」": "「", "』": "『"}
+_BRACKETS = set(_CLOSE_TO_OPEN) | set(_CLOSE_TO_OPEN.values())
+_CMAP_BLOCK = re.compile(r"begin(bfchar|bfrange)(.*?)end\1", re.S)
+_CMAP_CHAR = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>")
+_CMAP_RANGE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<[0-9A-Fa-f]*>|\[[^\]]*\])")
+
+
+def _utf16(hexs: str) -> str:
+    try:
+        return bytes.fromhex(hexs).decode("utf-16-be")
+    except ValueError:
+        return ""
+
+
+def cmap_entries(data: str) -> dict:
+    """ToUnicode 表 → {字码: 字}（bfchar、bfrange；只为找记错的括号，不求全）。"""
+    out = {}
+    for kind, body in _CMAP_BLOCK.findall(data):
+        if kind == "bfchar":
+            out.update((int(src, 16), _utf16(dst)) for src, dst in _CMAP_CHAR.findall(body))
+            continue
+        for lo, hi, dst in _CMAP_RANGE.findall(body):
+            lo, hi = int(lo, 16), int(hi, 16)
+            if dst.startswith("["):
+                out.update(zip(range(lo, hi + 1), (_utf16(d) for d in re.findall(r"<([0-9A-Fa-f]*)>", dst))))
+            elif hi - lo < 256 and len(dst) >= 6:
+                base = int(dst[1:-1], 16)
+                out.update((lo + i, _utf16(format(base + i, "0%dx" % (len(dst) - 2)))) for i in range(hi - lo + 1))
+    return out
+
+
+def bracket_fixes(entries: dict) -> dict:
+    """记错的括号 {字码: 正确的字}：CID 3（TrueType 字体里是空格字形）记成括号的，改回空格；别的字码记成空格、
+    下一个字码是右括号的，是对应的左括号（字形按 Unicode 顺序排，“（”紧挨在“）”前面）。"""
+    fixes = {3: " "} if entries.get(3) in _BRACKETS else {}
+    for code, value in entries.items():
+        if value == " " and code != 3 and entries.get(code + 1) in _CLOSE_TO_OPEN:
+            fixes[code] = _CLOSE_TO_OPEN[entries[code + 1]]
+    return fixes
+
+
+def repair_bracket_maps(page) -> None:
+    """读这一页之前，在内存里改正字体 ToUnicode 表里记错的括号（不改文件；每个表只看一次）。"""
+    for font in _page_fonts(page).values():
+        try:
+            ref = font.get("/ToUnicode")
+            stream = ref.get_object() if ref is not None else None
+            if stream is None or getattr(stream, "_brackets_checked", False):
+                continue
+            stream._brackets_checked = True
+            data = stream.get_data().decode("latin-1")
+            fixes = bracket_fixes(cmap_entries(data))
+            if fixes and "endcmap" in data:
+                block = "%d beginbfchar\n" % len(fixes) + "".join(
+                    "<%04X> <%s>\n" % (code, value.encode("utf-16-be").hex().upper()) for code, value in fixes.items())
+                at = data.rfind("endcmap")
+                stream.set_data((data[:at] + block + "endbfchar\n" + data[at:]).encode("latin-1"))
+        except Exception:  # noqa: BLE001 -- 表读不出、改不了：照原样读
+            continue
+
+
 IMAGE_MIN_SIDE = 10  # 点；更细的是装饰线
 
 
@@ -563,6 +626,7 @@ def page_text(page) -> str:
 
 def page_reading(page) -> tuple[str, int]:
     """(一页的正文, 读不出的字数：没有字码映射的字体画的字)。"""
+    repair_bracket_maps(page)
     plain = page.extract_text() or ""
     try:
         reader = _Page(page)

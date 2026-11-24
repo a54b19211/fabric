@@ -40,3 +40,16 @@ def test_text_continuing_into_another_marked_content_survives_actual_text():
     page._text(" 个月以上，符合带状疱疹后神经痛疼痛的持续时间", one, [1, 0, 0, 1, 0, 0], None, 16)
     page._recover()
     assert pdf_text._lines(page.frags)[0][3] == "1 个月以上，符合带状疱疹后神经痛疼痛的持续时间"
+
+
+def test_misrecorded_brackets_in_tounicode_are_corrected():
+    """#14：Word 导出的仿宋_GB2312 子集 ToUnicode 表（c9058462 第 8 页 F8 原样截取）把空格字形 CID 3 记成“（”、
+    “（”的字形 010F 记成空格（“封端 如适用）”）；“《”的字形 0077 也记成空格（9a11c089：“按照  药品上市后……》”）。"""
+    cmap = ("1 beginbfchar\n<0003> <FF08>\nendbfchar\n1 beginbfrange\n<0063> <0064> <3001>\nendbfrange\n"
+            "2 beginbfrange\n<0077> <0078> [<0020> <300B>]\n<010F> <0110> [<0020> <FF09>]\nendbfrange\n")
+    entries = pdf_text.cmap_entries(cmap)
+    assert entries[0x63] == "、" and entries[0x64] == "。" and entries[0x110] == "）"
+    assert pdf_text.bracket_fixes(entries) == {3: " ", 0x77: "《", 0x10F: "（"}
+    # 正常的表不动：空格就是 CID 3，括号各有自己的字形
+    fine = "2 beginbfchar\n<0003> <0020>\n<010F> <FF08>\nendbfchar\n1 beginbfrange\n<0110> <0110> <FF09>\nendbfrange\n"
+    assert pdf_text.bracket_fixes(pdf_text.cmap_entries(fine)) == {}
