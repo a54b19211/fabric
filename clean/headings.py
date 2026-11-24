@@ -211,14 +211,20 @@ _SUB = dict(zip("0123456789+-−=()", "₀₁₂₃₄₅₆₇₈₉₊₋₋�
 
 def scripted(text: str, kind: str) -> str:
     """上标（kind="sup"）、下标（"sub"）的字：每个字都有 Unicode 上下标的（β₂、10⁶、Ca²⁺）换成上下标字符，
-    否则写成 ^(…)/_(…)（文献清洗 clean_text._mark_scripts 的写法）。"""
+    否则写成 ^(…)/_(…)（文献清洗 clean_text._mark_scripts 的写法）。药代参数的下标（Cmax、Tlag、Css：2~5 个小写
+    英文字母）直接接上，检索得到（CDE 审计 B11 #15）；单个字母（化学式 C_(a)H_(b)）照旧写标记。"""
     s = (text or "").strip()
     table = _SUPER if kind == "sup" else _SUB
     if not s:
         return text or ""
     if all(c in table for c in s):
         return "".join(table[c] for c in s)
+    if kind == "sub" and _WORD_SUB.fullmatch(s):
+        return s
     return ("^(" if kind == "sup" else "_(") + s + ")"
+
+
+_WORD_SUB = re.compile(r"[a-z]{2,5}")
 
 
 _LIST_NUMBER = re.compile(r"\d{1,2}[.．、]")

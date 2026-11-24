@@ -14,3 +14,15 @@ def test_toc_leaders_become_one_space():
     assert pdf_text.without_leaders("第 2（3…）轮正式测试……") == "第 2（3…）轮正式测试……"  # 省略号照旧
     lines = pdf_text._lines([_frag(90, 700, "1.1 背景..............................2")])
     assert lines[0][3] == "1.1 背景 2"
+
+
+def test_pharmacokinetic_subscripts_join_formula_letters_keep_marks():
+    """#15：d49c5247 的“峰浓度（C_(max)）”检索不到 Cmax；9cc8b182 的化学式 C_(a)H_(b) 不能拼成“CaHb”（Ca 是钙）。"""
+    from clean.headings import scripted
+
+    assert scripted("max", "sub") == "max" and scripted("lag", "sub") == "lag" and scripted("ss", "sub") == "ss"
+    assert scripted("a", "sub") == "_(a)" and scripted("2", "sub") == "₂" and scripted("max", "sup") == "^(max)"
+    main = _frag(90, 700, "峰浓度（C", size=10.0)
+    sub = _frag(90 + pdf_text._width("峰浓度（C", 10.0), 698.5, "max", size=6.5)
+    tail = _frag(sub["x"] + pdf_text._width("max", 6.5), 700, "）附近", size=10.0)
+    assert pdf_text._lines([main, sub, tail])[0][3] == "峰浓度（Cmax）附近"
