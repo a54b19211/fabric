@@ -331,6 +331,18 @@ def repair_bracket_maps(page) -> None:
 IMAGE_MIN_SIDE = 10  # 点；更细的是装饰线
 
 
+def blank_page(page, text: str) -> bool:
+    """空白页：文字层没有字，也没有画图片、表单 XObject（7fd0bc7b 的第 2 页；B11 F5）。读不出就不算空白。"""
+    if text.strip():
+        return False
+    try:
+        resources = page.get("/Resources")
+        objects = resources.get_object().get("/XObject") if resources is not None else None
+        return not (objects.get_object() if objects is not None else None)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _page_images(page) -> set:
     """这一页资源里的图片 XObject 名字（读不出就空）。"""
     try:

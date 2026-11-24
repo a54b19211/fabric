@@ -86,7 +86,9 @@ v13（2026-11-24，CDE 审计 B11，clean.pdf_text）：
   的改成左括号（c9058462 补回 80 个“（”，9a11c089 补回“《”、去掉多出的“《（”，de00bb49、39c8f47c 的“（（”，#14）；
 - 页眉页脚：页码认“第 2 页，共 12 页”；每页表格以外最上（最下）一行去掉数字后相同、出现在 3 页以上且不少于一半页上、
   不超过 40 字的，整份去掉（a434e6e1 的“eCTD验证标准V1.1”、8 份的“1/ 14”“第1 页/共14 页”，#13）；
-- Symbol 字体的箭头（U+F0AB–F0AF、F0DB–F0DF）换成 ↔ ← ↑ → ↓ ⇔ ⇐ ⇑ ⇒ ⇓，不再当私用区字符删掉（80b7b9c3 的流程，#16）。
+- Symbol 字体的箭头（U+F0AB–F0AF、F0DB–F0DF）换成 ↔ ← ↑ → ↓ ⇔ ⇐ ⇑ ⇒ ⇓，不再当私用区字符删掉（80b7b9c3 的流程，#16）；
+- 空白页（没有字、也没有图片/表单 XObject）不算读不出字的页，也不计入 MinerU 的页数对照（7fd0bc7b、57895ab8 的第 2 页空白，
+  以前整份交 MinerU、丢贴图标题、记 incomplete:pages:1/2，F5）。
 同一文件只复用 v13 自己的结果。
 """
 
@@ -323,10 +325,12 @@ def _pdf_text_layer(path: str) -> dict:
     """PDF 自带的文字层（pypdf），一页一块。文字层不可用（扫描件、乱码、大半是图片页）时交回失败，换 MinerU。"""
     from pypdf import PdfReader
 
-    from clean.pdf_text import join_pages, read_page, render, running_heads
+    from clean.pdf_text import blank_page, join_pages, read_page, render, running_heads
 
     pages = PdfReader(path).pages
-    if not _usable_text_layer([_readable(page.extract_text() or "") for page in pages]):
+    plain = [page.extract_text() or "" for page in pages]
+    # 空白页（没有字也没有图）不算读不出字的页：两页的日程表第 2 页是空白，以前整份交了 MinerU（7fd0bc7b）
+    if not _usable_text_layer([_readable(t) for page, t in zip(pages, plain) if not blank_page(page, t)]):
         return {"success": False, "markdown": "", "error": "no_usable_text_layer"}
     reads = [read_page(page) for page in pages]  # 表格按格读成 Markdown 表格（clean.pdf_text）
     heads = running_heads(reads)  # 每页都有的页眉页脚行
@@ -340,10 +344,13 @@ def _pdf_text_layer(path: str) -> dict:
 
 
 def _pdf_pages(path) -> int:
+    """PDF 里不是空白页的页数（MinerU 页数对照用；空白页本来就没有内容，不算缺页，B11 F5）。"""
     from pypdf import PdfReader
 
+    from clean.pdf_text import blank_page
+
     try:
-        return len(PdfReader(str(path)).pages)
+        return sum(1 for page in PdfReader(str(path)).pages if not blank_page(page, page.extract_text() or ""))
     except Exception:  # noqa: BLE001 -- 读不出页数：不做页数对照
         return 0
 

@@ -77,3 +77,25 @@ def test_symbol_font_arrows_are_kept():
     """#16：80b7b9c3 第 10 页流程的 11 个箭头是 Symbol 字体 U+F0AE，以前当私用区字符删掉，读成“定义目标人群查阅文献”。"""
     line = pdf_text._lines([_frag(90, 700, "定义目标人群 查阅文献构建概念性框架")])[0][3]
     assert line == "定义目标人群→查阅文献→构建概念性框架"
+
+
+def test_blank_page_does_not_send_a_text_pdf_to_mineru(tmp_path, monkeypatch):
+    """F5：7fd0bc7b 两页、第 2 页空白：“读不出字的页不超过两成”不满足，整份交了 MinerU，MinerU 读不出贴图标题、
+    又按 1/2 页记 incomplete。空白页（没有字也没有图）不计。"""
+    import io
+
+    from pypdf import PdfReader, PdfWriter
+
+    from clean import attachment_parse as ap
+    from tests.pdf_fixture import make_pdf
+
+    writer = PdfWriter()
+    writer.add_page(PdfReader(io.BytesIO(make_pdf("Training schedule of the first CDE cloud class 2026"))).pages[0])
+    writer.add_blank_page(300, 144)
+    path = tmp_path / "two.pdf"
+    with path.open("wb") as stream:
+        writer.write(stream)
+    monkeypatch.setenv("DATAFABRIC_MINERU_MODE", "off")
+    out = ap._pdf_text_layer(str(path))
+    assert out["success"] and "Training schedule" in out["markdown"]
+    assert ap._pdf_pages(path) == 1  # MinerU 页数对照也不算空白页
