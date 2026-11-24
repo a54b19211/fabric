@@ -4,6 +4,23 @@ import re
 from fetch.extractors.dates import normalize_date
 from fetch.extractors.text_tools import block_text
 
+# 指导原则的版本状态（站上 5 种写法，2026-11-24）→ 统一的三种；没见过的写法原样
+_STATUS = {"颁布": "现行", "中心批准": "现行", "废止": "废止", "已废止": "废止", "征求意见": "征求意见稿"}
+_SCOPE_SPLIT = re.compile(r"[,，、;；\s]+")
+
+
+def guideline_fields(rows: list[tuple[str, str]]) -> dict:
+    """指导原则信息表的 (名称, 值) 各行 → extra：适用范围（拆成列表）、专业分类、版本状态（原样和统一写法），
+    以及附件开头要带的说明（clean_stage.attachment_with_parent）。"""
+    info = {name: value for name, value in rows}
+    scope = [s for s in _SCOPE_SPLIT.split(info.get("适用范围", "")) if s]
+    status = info.get("版本状态", "")
+    extra = {"scope": scope, "category": info.get("专业分类", ""), "status": status,
+             "status_norm": _STATUS.get(status, status)}
+    extra["attachment_about"] = [f"{label}：{value}" for label, value in (
+        ("适用范围", "、".join(scope)), ("专业分类", extra["category"]), ("版本状态", extra["status_norm"])) if value]
+    return {k: v for k, v in extra.items() if v}
+
 # 文件下载链接：/main/att/download/<id>、/zdyz/downloadAtt?idCODE=…，或者网址直接以文件后缀结尾
 _FILE_LINK = re.compile(r"/att/download/|downloadAtt|\.(?:pdf|docx?|xlsx?|zip|rar|wps)(?:\?|$)", re.I)
 
@@ -43,6 +60,8 @@ def extract_cde_detail(page) -> dict:
         if info_table:
             rows = info_table[0].css("tr:not(.adviceInput)")
             result["body_text"] = "\n".join(row.get_all_text(separator=" ", strip=True) for row in rows)
+            cells = [[c.get_all_text(separator=" ", strip=True) for c in row.css("td, th")] for row in rows]
+            result["extra"] = guideline_fields([(c[0], c[1]) for c in cells if len(c) >= 2])
 
     # 以前这里在正文里找“申请人”“企业名称”后面的几个字当 drug_name / manufacturer，抽出来的多是半句话
     # （“(以下简称申请人)可以在提交……”），不再抽：extra 为空

@@ -60,7 +60,7 @@ from json.decoder import scanstring
 # Table groups and the repeated "# title（续）" of long attachments every 1500 chars (was 3000), so with the
 # knowledge base chunk_size 2000 every chunk starts at a group with its header.
 # v24 (2026-11-23, chunk audit 2): follows attachment_parse v12.
-PROCESSOR_VERSION = "datafabric.clean_text.v24"
+PROCESSOR_VERSION = "datafabric.clean_text.v25"
 
 # ---------------------------------------------------------------- 空白与语言
 

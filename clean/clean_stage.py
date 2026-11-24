@@ -142,8 +142,8 @@ def _parse_warnings(attempts) -> list[str]:
 
 
 # 附件自己成一份文档进知识库（审计 K3）：开头是附件名、所属公告的标题、文号和发布日期，检索命中附件时知道它是哪份公告的；
-# 长表格分组、每组带表头（K1/K2）。只对站点配置 attachments_inherit_parent 的来源（NMPA）这样做
-ATTACHMENT_HEADER_SOURCES = frozenset({"nmpa"})
+# 长表格分组、每组带表头（K1/K2）。只对站点配置 attachments_inherit_parent 的来源（NMPA、CDE 新闻法规、指导原则）这样做
+ATTACHMENT_HEADER_SOURCES = frozenset({"nmpa", "cde", "cde_zdyz"})
 
 
 # Word 附件（clean.office_text）的小标题解析时已按格式（加粗）认过；其余（PDF、表格、MinerU）清洗时按文字认
@@ -216,9 +216,10 @@ def attachment_with_parent(file_name, facts, body, *, promote=True):
     parent = facts.get("parent_title") or ""
     if facts.get("parent_doc_number") and facts["parent_doc_number"] not in parent:
         parent += "（" + facts["parent_doc_number"] + "）"
-    about = "，".join(x for x in ("所属公告：" + parent if parent else "",
+    label = facts.get("parent_label") or "所属公告"
+    about = "，".join(x for x in ("%s：%s" % (label, parent) if parent else "",
                                   "发布日期：" + facts["parent_publish_date"] if facts.get("parent_publish_date")
-                                  else "") if x)
+                                  else "", *(facts.get("parent_about") or [])) if x)
     body = headings.escape_stars(headings.strip_private_use(body or ""))  # 来源里的 * 不当加粗（A-D8）
     body = headings.relevel(body, promote=promote, base=2)
     head = "# " + attachment_name(file_name, body) + ("（" + about + "）" if about else "")

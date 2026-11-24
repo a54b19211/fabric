@@ -26,5 +26,8 @@ CONFIG = {
     # ── 详情页解析 ──
     # 详情页是一张“名称 / 适用范围 / 版本状态 / 附件”的信息表（table.layui-table），指导原则正文在附件 PDF 里。
     "detail_extractor": extract_cde_detail,
+    # 指导原则正文就是附件：开头写“附件名（所属指导原则：名称，发布日期，适用范围，专业分类，版本状态）”
+    "attachments_inherit_parent": True,
+    "attachment_parent_label": "所属指导原则",
     "detail_wait_selector": "table.layui-table",
 }

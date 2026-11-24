@@ -451,7 +451,8 @@ def _parent_context(profile, parsed):
         return None
     extra = parsed.get("extra") or {}
     context = {"title": parsed.get("title") or "", "publish_date": parsed.get("publish_date") or "",
-               "doc_number": extra.get("doc_number") or ""}
+               "doc_number": extra.get("doc_number") or "", "about": extra.get("attachment_about") or [],
+               "label": profile.get("attachment_parent_label") or ""}
     return {k: v for k, v in context.items() if v} or None
 
 
@@ -720,7 +721,7 @@ def _attachment_fields(data):
     facts["role"] = "attachment"
     # 所属页面的标题、文号（附件进知识库时写在开头），发布日期就是附件的发布日期（附件自己没有日期）
     parent = data.get("parent") or {}
-    for key in ("title", "doc_number", "publish_date"):
+    for key in ("title", "doc_number", "publish_date", "about", "label"):
         if parent.get(key):
             facts["parent_" + key] = parent[key]
     published = source_time(parent.get("publish_date") or None, "parent_publish_date")
