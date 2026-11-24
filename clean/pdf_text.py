@@ -443,12 +443,15 @@ def _lines(frags):
         text = re.sub(r" {3,}", "  ", text.strip())
         text = re.sub(r"(?<![ \x00-\x7f]) (?![ \x00-\x7f])", "", text)  # 两端对齐撑出来的中文字间空格
         text = re.sub(r"(?<=[^\x00-\x7f]) (?=[/-])|(?<=[/-]) (?=[^\x00-\x7f])", "", text)  # “少发 /罕见”“暴露 -效应”
-        text = without_leaders(text)
+        text = without_leaders(text.translate(SYMBOL_ARROWS))
         if text:
             out.append((items[0]["y"], items[0]["x"], end, text, max(f["size"] for f in items)))
     return out
 
 
+# Symbol 字体的箭头（私用区 U+F0xx，tidy 会把私用区字符删掉）：80b7b9c3 的流程“定义目标人群→查阅文献→……”（B11 #16）
+SYMBOL_ARROWS = {0xF0AB: "↔", 0xF0AC: "←", 0xF0AD: "↑", 0xF0AE: "→", 0xF0AF: "↓",
+                 0xF0DB: "⇔", 0xF0DC: "⇐", 0xF0DD: "⇑", 0xF0DE: "⇒", 0xF0DF: "⇓"}
 _LEADER = re.compile(r"[ \t]*(?:[.．·‥…][ \t]*){4,}")
 
 

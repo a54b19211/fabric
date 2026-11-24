@@ -71,3 +71,9 @@ def test_running_heads_repeated_on_every_page_are_dropped():
     assert [line[3] for line in kept] == ["第 1 部分正文", "甲"]
     # 只在两页上出现的不算
     assert pdf_text.running_heads(reads[:2]) == frozenset()
+
+
+def test_symbol_font_arrows_are_kept():
+    """#16：80b7b9c3 第 10 页流程的 11 个箭头是 Symbol 字体 U+F0AE，以前当私用区字符删掉，读成“定义目标人群查阅文献”。"""
+    line = pdf_text._lines([_frag(90, 700, "定义目标人群 查阅文献构建概念性框架")])[0][3]
+    assert line == "定义目标人群→查阅文献→构建概念性框架"
