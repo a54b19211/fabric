@@ -83,7 +83,9 @@ v13（2026-11-24，CDE 审计 B11，clean.pdf_text）：
   Word 同样）；
 - 补 ActualText 时，pypdf 以 (0,0) 接在这段后面的别的标记内容的字留着（2a6ac88b 丢的一行、“浏览器”“相关问答”，#14）；
 - 字体 ToUnicode 表里记错的括号、书名号在内存里改正后再读：空格字形 CID 3 记成括号的改回空格，记成空格、下一个字码是右括号
-  的改成左括号（c9058462 补回 80 个“（”，9a11c089 补回“《”、去掉多出的“《（”，de00bb49、39c8f47c 的“（（”，#14）。
+  的改成左括号（c9058462 补回 80 个“（”，9a11c089 补回“《”、去掉多出的“《（”，de00bb49、39c8f47c 的“（（”，#14）；
+- 页眉页脚：页码认“第 2 页，共 12 页”；每页表格以外最上（最下）一行去掉数字后相同、出现在 3 页以上且不少于一半页上、
+  不超过 40 字的，整份去掉（a434e6e1 的“eCTD验证标准V1.1”、8 份的“1/ 14”“第1 页/共14 页”，#13）。
 同一文件只复用 v13 自己的结果。
 """
 
@@ -320,12 +322,14 @@ def _pdf_text_layer(path: str) -> dict:
     """PDF 自带的文字层（pypdf），一页一块。文字层不可用（扫描件、乱码、大半是图片页）时交回失败，换 MinerU。"""
     from pypdf import PdfReader
 
-    from clean.pdf_text import join_pages, page_reading
+    from clean.pdf_text import join_pages, read_page, render, running_heads
 
     pages = PdfReader(path).pages
     if not _usable_text_layer([_readable(page.extract_text() or "") for page in pages]):
         return {"success": False, "markdown": "", "error": "no_usable_text_layer"}
-    readings = [page_reading(page) for page in pages]  # 表格按格读成 Markdown 表格（clean.pdf_text）
+    reads = [read_page(page) for page in pages]  # 表格按格读成 Markdown 表格（clean.pdf_text）
+    heads = running_heads(reads)  # 每页都有的页眉页脚行
+    readings = [render(read, heads) for read in reads]
     texts = join_pages([_readable(text) for text, _ in readings])  # 跨页断开的段落接回去
     blocks = [{"type": "text", "text": t, "page_idx": index} for index, t in enumerate(texts)]
     markdown = "\n\n".join(t for t in texts if t)

@@ -616,7 +616,7 @@ def _open_line(text, x1, right, size):
 
 
 def _is_page_number(text: str) -> bool:
-    return bool(_PAGE_NUMBER.match(text) or re.fullmatch(r"\d{1,3}|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?", text))
+    return bool(_PAGE_NUMBER.match(text) or re.fullmatch(r"\d{1,3}|第\s*\d+\s*页(?:\s*[，,]?\s*共\s*\d+\s*页)?", text))
 
 
 def page_text(page) -> str:
@@ -624,25 +624,74 @@ def page_text(page) -> str:
     return page_reading(page)[0]
 
 
-def page_reading(page) -> tuple[str, int]:
-    """(一页的正文, 读不出的字数：没有字码映射的字体画的字)。"""
+def page_reading(page, furniture=frozenset()) -> tuple[str, int]:
+    """(一页的正文, 读不出的字数：没有字码映射的字体画的字)。furniture：整份文件的页眉页脚（running_heads）。"""
+    return render(read_page(page), furniture)
+
+
+def read_page(page) -> dict:
+    """读一页：字、线、表格以外的行（页码已去掉），和 extract_text 的对照文字。"""
     repair_bracket_maps(page)
     plain = page.extract_text() or ""
     try:
         reader = _Page(page)
     except Exception:  # noqa: BLE001 -- 位置读不出：用 extract_text
-        return plain, 0
+        return {"plain": plain, "reader": None}
     if reader.missing:
         plain = _without_unmapped(page, plain)
     tables = _tables(reader.h, reader.v)
     flow = [f for f in reader.frags if not any(_inside(f, t) for t in tables)]
-    lines = _without_page_numbers(_lines(flow), tables)
+    return {"plain": plain, "reader": reader, "tables": tables,
+            "lines": _without_page_numbers(_lines(flow), tables)}
+
+
+def render(read: dict, furniture=frozenset()) -> tuple[str, int]:
+    """read_page 读出的一页 → (正文, 读不出的字数)；整份文件每页都有的页眉页脚行去掉。"""
+    reader, plain = read["reader"], read["plain"]
+    if reader is None:
+        return plain, 0
+    tables, lines = read["tables"], read["lines"]
+    kept = [line for i, line in enumerate(lines) if _edge_key(lines, tables, i) not in furniture]
+    dropped = sum(_nonspace(line[3]) for line in lines) - sum(_nonspace(line[3]) for line in kept)
     cuts = sorted(((t[1][0], _table_markdown(t, [f for f in reader.frags if _inside(f, t)])) for t in tables),
                   key=lambda x: -x[0])
-    text = "\n\n".join(i for i in _interleave(lines, cuts) if i)
-    if _nonspace(text.replace("|", "").replace("---", "")) < 0.95 * _nonspace(without_leaders(plain)) - 5:
+    text = "\n\n".join(i for i in _interleave(kept, cuts) if i)
+    if _nonspace(text.replace("|", "").replace("---", "")) + dropped < 0.95 * _nonspace(without_leaders(plain)) - 5:
         return plain, reader.missing
     return text, reader.missing
+
+
+RUNNING_HEAD_MAX_CHARS = 40
+
+
+def _edge_key(lines, tables, i):
+    """第 i 行是这一页（表格以外）最上（最下）一行时：("top"/"bottom", 去掉数字和空白的字)；否则 None。"""
+    lowest = min([t[1][-1] for t in tables], default=math.inf)
+    highest = max([t[1][0] for t in tables], default=-math.inf)
+    y, text = lines[i][0], lines[i][3]
+    if len(text) > RUNNING_HEAD_MAX_CHARS:
+        return None
+    if i == 0 and y > highest:
+        side = "top"
+    elif i == len(lines) - 1 and y < lowest:
+        side = "bottom"
+    else:
+        return None
+    return side, re.sub(r"\d+", "#", "".join(text.split()))
+
+
+def running_heads(reads: list) -> frozenset:
+    """页眉页脚（B11 #13，a434e6e1 每页的“eCTD验证标准V1.1”）：每页最上（最下）一行去掉数字后相同、出现在 3 页以上
+    且不少于一半的页上的。"""
+    counts = {}
+    for read in reads:
+        if read.get("reader") is None or not read["lines"]:
+            continue
+        lines, tables = read["lines"], read["tables"]
+        for key in {_edge_key(lines, tables, 0), _edge_key(lines, tables, len(lines) - 1)} - {None}:
+            counts[key] = counts.get(key, 0) + 1
+    need = max(3, (len(reads) + 1) // 2)
+    return frozenset(key for key, n in counts.items() if n >= need)
 
 
 def _without_unmapped(page, plain):

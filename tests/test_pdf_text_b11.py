@@ -53,3 +53,21 @@ def test_misrecorded_brackets_in_tounicode_are_corrected():
     # 正常的表不动：空格就是 CID 3，括号各有自己的字形
     fine = "2 beginbfchar\n<0003> <0020>\n<010F> <FF08>\nendbfchar\n1 beginbfrange\n<0110> <0110> <FF09>\nendbfrange\n"
     assert pdf_text.bracket_fixes(pdf_text.cmap_entries(fine)) == {}
+
+
+def _read(lines):
+    return {"plain": "", "reader": object(), "tables": [], "lines": lines}
+
+
+def test_running_heads_repeated_on_every_page_are_dropped():
+    """#13：a434e6e1（12 页）每页顶上“eCTD验证标准V1.1”、底下“第 2 页，共 12 页”留在正文里。"""
+    assert pdf_text._is_page_number("第 2 页，共 12 页") and pdf_text._is_page_number("第3页 共12页")
+    reads = [_read([(560, 700, 790, "eCTD验证标准V1.1", 9), (500, 50, 790, f"第 {n} 部分正文", 10),
+                    (60, 50, 790, tail, 10)]) for n, tail in enumerate("甲乙丙丁戊", 1)]
+    heads = pdf_text.running_heads(reads)
+    assert heads == {("top", "eCTD验证标准V#.#")}  # 底下一行每页不同，不算
+    kept = [line for i, line in enumerate(reads[0]["lines"])
+            if pdf_text._edge_key(reads[0]["lines"], [], i) not in heads]
+    assert [line[3] for line in kept] == ["第 1 部分正文", "甲"]
+    # 只在两页上出现的不算
+    assert pdf_text.running_heads(reads[:2]) == frozenset()
