@@ -50,6 +50,11 @@ SECTION_LINE = re.compile(r"^\*\*([A-Za-z]+Section|hasResults|derivedSection)\*\
 NCT = re.compile(r"^NCT\d{8}$")
 # scalar section values as the old API router wrote them (str() of the JSON value); recorded in the block
 SCALARS = {"hasResults": {"True": True, "False": False}}
+# Sources whose own crawler now reads every page (CDE, audit 2026-11-24): a legacy version of a record that already
+# has a native version is not imported. The old markdown merged attachment text into the page and kept raw <table>,
+# dead image links and uuid headings; the native capture has none of these. Records only the old store has (pages
+# gone from the site) are still imported. Run the native backfill first, then this migration.
+NATIVE_ONLY_WHEN_PRESENT = frozenset({"cde", "cde_zdyz", "cde_xxgk"})
 
 
 def front_matter(markdown: str) -> tuple[dict, str]:
@@ -237,6 +242,17 @@ def _equivalent_ct(conn, record_id, is_demo, sections):
     return None
 
 
+def _has_native(source_id: str, record_id: str, is_demo: bool) -> bool:
+    """Does this record already have a version that is not a migrated one (NATIVE_ONLY_WHEN_PRESENT)?"""
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        return conn.execute(text(
+            "SELECT 1 FROM " + records._VERSIONS + " WHERE source_id=:s AND source_record_id=:r AND is_demo=:d "
+            "AND " + records._ROLE + "<>'migrated_record' LIMIT 1"),
+            {"s": source_id, "r": record_id, "d": is_demo}).first() is not None
+
+
 def migrate(*, is_demo: bool, after_seq: int = 0, limit: int = 200, apply: bool = False) -> dict:
     """One page of legacy versions (by published_seq) -> plans; with apply=True each ready one is imported
     into its real source (idempotent: the same envelope is the same version) and legacy_aliases is written.
@@ -266,6 +282,11 @@ def migrate(*, is_demo: bool, after_seq: int = 0, limit: int = 200, apply: bool 
     imported = 0
     for p in plans:
         real_version, equivalent = None, None
+        if p["status"] == "ready" and p["real_source_id"] in NATIVE_ONLY_WHEN_PRESENT and _has_native(
+                p["real_source_id"], p["real_record_id"], is_demo):
+            p.update(status="pending", reason="native_version_exists")
+            counts["ready"] -= 1
+            counts["pending:native_version_exists"] = counts.get("pending:native_version_exists", 0) + 1
         if p["status"] == "ready":
             request = ArchiveImport(
                 source_id=p["real_source_id"],
