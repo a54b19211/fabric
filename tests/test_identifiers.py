@@ -202,6 +202,7 @@ def test_cde_acceptance_standalone_and_labelled():
     assert hits("本次受理号：JYHB2200345号") == [("cde_acceptance", "JYHB2200345")]
     assert hits("受理号 JTS2600184、JTH2600021") == [
         ("cde_acceptance", "JTS2600184"), ("cde_acceptance", "JTH2600021")]
+    assert hits("进口再注册 JYHZ2600309") == [("cde_acceptance", "JYHZ2600309")]
 
 
 @pytest.mark.parametrize("text", [

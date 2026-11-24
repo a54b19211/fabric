@@ -98,10 +98,10 @@ _NMPA = re.compile(r"国药准字 ?([HZSJBFT])([0-9]{8})" + _R, _FLAGS)
 _NMPA_LABELED = re.compile(r"(?:批准文号|注册证号)[:：]? ?([HZSJBFT]?[0-9]{8})" + _R, _FLAGS)
 
 # 受理号：CDE 受理号前四位是 申报类别（C 国产 / J 进口）+ 新药或仿制（X / Y）+ 药品类别（H 化药 S 生物
-# Z 中药）+ 申请类型（L 临床 S 上市 B 补充），后接 7 位；进口药品的直接行政审批（一次性进口等）是 JT + 药品
+# Z 中药）+ 申请类型（L 临床 S 上市 B 补充 Z 再注册），后接 7 位；进口药品的直接行政审批（一次性进口等）是 JT + 药品
 # 类别 + 7 位（JTS2600184）。字母组合本身不算罕见，所以要么前面 15 个字符内有“受理号”，要么它前后都不是
 # 字母数字（含汉字）、独立成词
-_CDE = re.compile(_L + r"([CJ][XY][HSZ][LSB][0-9]{7}|JT[HSZ][0-9]{7})" + _R, _FLAGS)
+_CDE = re.compile(_L + r"([CJ][XY][HSZ][LSBZ][0-9]{7}|JT[HSZ][0-9]{7})" + _R, _FLAGS)
 _CDE_LABEL = "受理号"
 _CDE_WINDOW = 15
 

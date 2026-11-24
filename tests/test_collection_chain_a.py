@@ -29,7 +29,7 @@ def pubmed_watch():
 
 
 STOP_AT_KNOWN = {
-    "pubmed", "chictr", "nmpa", "cde", "cde_xxgk", "cde_zdyz", "phirda_industry", "phirda_policy", "phirda_rd",
+    "pubmed", "chictr", "nmpa", "cde", "cde_xxgk", "cde_gs", "cde_zdyz", "phirda_industry", "phirda_policy", "phirda_rd",
     "phirda_healthcare_reform", "fda_press", "fda_drug_safety", "fda_api_drug_label", "fda_api_enforcement",
     "fiercepharma", "roche", "hkex", "nccn",  # 最后两个分组读：一家公司、一份指南一组
     # 2026-11-17 接通：预印本、SEC filing（一家公司一组）、港交所定期报告（一家公司一组）、RSS 新闻稿、EMA 新闻
@@ -41,7 +41,7 @@ def test_watchable_set_is_the_earlier_five_and_the_newest_first_lists():
     # 改造前写死的四个来源，加上按整点读取的 GDELT，再加列表从新到旧、靠“遇到已存的就停”增量读的来源；
     # 港交所、NCCN 分组读，也进；本地导入不对外抓，不进
     earlier = {"who_don", "europe_pmc", "clinicaltrials", "sec_companyfacts", "gdelt_doc"}
-    assert catalog.WATCHABLE == earlier | STOP_AT_KNOWN | {"fda_crl"}
+    assert catalog.WATCHABLE == earlier | STOP_AT_KNOWN | {"fda_crl", "cde_ftjpz"}  # 后两个整份重读
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.kind == "stop_at_known"} == STOP_AT_KNOWN
     assert catalog.spec("fda_crl").incremental.kind == "full_reread"  # 成批公布的旧信会排在读过的新信后面：整份重读
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.by_group} == {

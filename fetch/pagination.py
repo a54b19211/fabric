@@ -537,6 +537,9 @@ def make_driver(site_key: str, profile: dict, start_url: str) -> BasePaginationD
     新增翻页类型：继承 BasePaginationDriver，在 _DRIVER_MAP 里注册即可。
     """
     pagination_type = profile.get("pagination", {}).get("type", "url_pattern")
+    if pagination_type == "json_list":  # 列表数据直读（fetch/json_list.py 依赖本模块，这里才导入）
+        from fetch.json_list import JsonListDriver
+        return JsonListDriver(site_key, profile, start_url)
     driver_cls = _DRIVER_MAP.get(pagination_type)
     if driver_cls is None:
         raise ValueError(

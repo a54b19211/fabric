@@ -477,7 +477,11 @@ def _site_results(reader, query, resume_at=0):
         return
     if query not in profile.get("start_urls", []):
         raise FabricError("unknown_start_url", "列表入口不在该站点配置的 start_urls 里")
-    with closing(make_driver(reader.site, profile, query).iter_table_data()) as pages:  # 读满不再要，浏览器就收工
+    driver = make_driver(reader.site, profile, query)
+    # 列表数据直读的站点续读时直接跳到续读位置所在的页，前面的行只给占位（下面按位置丢掉）
+    table_data = driver.iter_table_data(resume_at) if profile.get("source_type") == "json_list" else \
+        driver.iter_table_data()
+    with closing(table_data) as pages:  # 读满不再要，浏览器就收工
         for batch in pages:
             for parsed in batch:
                 yield parsed, None
@@ -617,7 +621,7 @@ def read_site(request) -> dict:
         reader.position, reader.group = start[0], start[3]
         if request.query in {"by_url", "stored_attachments"}:
             _read_named(request, reader, start)
-        elif reader.profile.get("source_type") == "api" or reader.profile.get("source_type") == "table_page":
+        elif reader.profile.get("source_type") in ("api", "table_page", "json_list"):
             _read_site_records(request, reader, start)
         else:
             _read_detail_pages(request, reader, start)
