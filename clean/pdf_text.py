@@ -375,9 +375,18 @@ def _lines(frags):
         text = re.sub(r" {3,}", "  ", text.strip())
         text = re.sub(r"(?<![ \x00-\x7f]) (?![ \x00-\x7f])", "", text)  # 两端对齐撑出来的中文字间空格
         text = re.sub(r"(?<=[^\x00-\x7f]) (?=[/-])|(?<=[/-]) (?=[^\x00-\x7f])", "", text)  # “少发 /罕见”“暴露 -效应”
+        text = without_leaders(text)
         if text:
             out.append((items[0]["y"], items[0]["x"], end, text, max(f["size"] for f in items)))
     return out
+
+
+_LEADER = re.compile(r"[ \t]*(?:[.．·‥…][ \t]*){4,}")
+
+
+def without_leaders(text: str) -> str:
+    """目录行的点线（“第一章 总则........ 3”：连续 4 个以上的点或“…”）换成一个空格（B11 #18）。"""
+    return _LEADER.sub(" ", text).strip()
 
 
 _CJK_SPACE = re.compile(r"[^\x00-\x7f] +$")
@@ -562,7 +571,7 @@ def page_reading(page) -> tuple[str, int]:
     cuts = sorted(((t[1][0], _table_markdown(t, [f for f in reader.frags if _inside(f, t)])) for t in tables),
                   key=lambda x: -x[0])
     text = "\n\n".join(i for i in _interleave(lines, cuts) if i)
-    if _nonspace(text.replace("|", "").replace("---", "")) < 0.95 * _nonspace(plain) - 5:
+    if _nonspace(text.replace("|", "").replace("---", "")) < 0.95 * _nonspace(without_leaders(plain)) - 5:
         return plain, reader.missing
     return text, reader.missing
 

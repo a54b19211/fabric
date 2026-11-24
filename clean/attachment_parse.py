@@ -77,6 +77,9 @@ v11（2026-11-23，真推知识库切块审计）：表格写出时格内分行�
 横跨“大类名 | 序号”两列时表头名放到序号那一列（6ea7bcfb）（clean.excel_parser）。同一文件只复用 v11 自己的结果。
 v12（2026-11-23，切块审计2）：格内折行直接接上，只在下一行是编号、勾选框、“字段名：”或上一行是单位名时用“；”
 隔开（v11 往“国药准字；Z34020868”这种词中间插了分号）。同一文件只复用 v12 自己的结果。
+v13（2026-11-24，CDE 审计 B11，clean.pdf_text）：
+- 目录行的点线（连续 4 个以上的点或“…”）换成一个空格（#18）。
+同一文件只复用 v13 自己的结果。
 """
 
 from __future__ import annotations
@@ -88,7 +91,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-PROCESSOR_VERSION = "datafabric.attachment_parse.v12"
+PROCESSOR_VERSION = "datafabric.attachment_parse.v13"
 # 旧版本的结果不再沿用（v4–v7 改了输出，见模块说明）
 REUSABLE_VERSIONS: tuple[str, ...] = ()
 SELF_HOSTED_NATIVE = {".pdf", ".docx"}
