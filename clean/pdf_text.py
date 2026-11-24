@@ -97,11 +97,14 @@ class _Page:
             actual = self._actual.get(mcid) if mcid is not None else None
             blank = bool(where) and where[3]  # 这段标记内容画的是图片、读不出的字或只有空格
             if actual and blank:
+                # 换掉这段标记内容画的字；接在它后面的别的标记内容的字（pypdf 以 (0,0) 接上的）留着，接在 ActualText 后面
+                # （2a6ac88b：ActualText“1”的段后面接着“个月以上……持续时间”，以前整行跟着被换掉，B11 #14）
+                tails = "".join(f["text"][f["own"]:] for f in self.frags if f.get("mcid") == mcid and "own" in f)
                 self.frags = [f for f in self.frags if f.get("mcid") != mcid]
                 x, y, w, size = where[0], where[1], where[2], where[4]
                 if w:  # 图片：字号按宽度均分，不超过图片高度
                     size = min(size, w / max(1.0, _width(actual, 1.0)))
-                self.frags.append({"x": x, "y": y, "size": size, "text": actual, "mcid": mcid})
+                self.frags.append({"x": x, "y": y, "size": size, "text": actual + tails, "mcid": mcid})
             else:
                 missing += max(chars, codes) + images
         self.missing = missing
@@ -129,6 +132,8 @@ class _Page:
                 return
         last = self.frags[-1] if self.frags else None
         if tm[4] == 0 and tm[5] == 0 and last:  # pypdf 对同一行接着显示的字给 (0,0)：接在上一段后面
+            if last.get("mcid") != mcid:  # 接上的是别的标记内容的字：记下上一段自己的字到哪里为止（_recover）
+                last.setdefault("own", len(last["text"]))
             last["text"] += text
             return
         if not text.strip():

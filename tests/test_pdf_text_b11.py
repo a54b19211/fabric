@@ -26,3 +26,17 @@ def test_pharmacokinetic_subscripts_join_formula_letters_keep_marks():
     sub = _frag(90 + pdf_text._width("峰浓度（C", 10.0), 698.5, "max", size=6.5)
     tail = _frag(sub["x"] + pdf_text._width("max", 6.5), 700, "）附近", size=10.0)
     assert pdf_text._lines([main, sub, tail])[0][3] == "峰浓度（Cmax）附近"
+
+
+def test_text_continuing_into_another_marked_content_survives_actual_text():
+    """#14：2a6ac88b 第 4 页“1 个月以上，符合带状疱疹后神经痛疼痛的持续时间”整行丢了：“1”用没有字码映射的等线画、
+    标记内容（MCID 11）有 ActualText“1”；pypdf 把下一个标记内容的字以 (0,0) 接在后面，补 ActualText 时一起换掉了。"""
+    page = object.__new__(pdf_text._Page)
+    page.frags, page._lost, page._actual = [], {}, {11: "1", 12: "个月以上，符合带状疱疹后神经痛疼痛的持续时间"}
+    one, dengxian = [1, 0, 0, 1, 0, 0], {"/BaseFont": "/ABCDEE+等线", "/Subtype": "/TrueType"}
+    page._marks = [11]
+    page._text("1", one, [1, 0, 0, 1, 90, 629], dengxian, 16)
+    page._marks = [12]
+    page._text(" 个月以上，符合带状疱疹后神经痛疼痛的持续时间", one, [1, 0, 0, 1, 0, 0], None, 16)
+    page._recover()
+    assert pdf_text._lines(page.frags)[0][3] == "1 个月以上，符合带状疱疹后神经痛疼痛的持续时间"
