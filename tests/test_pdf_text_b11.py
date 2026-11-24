@@ -99,3 +99,23 @@ def test_blank_page_does_not_send_a_text_pdf_to_mineru(tmp_path, monkeypatch):
     out = ap._pdf_text_layer(str(path))
     assert out["success"] and "Training schedule" in out["markdown"]
     assert ap._pdf_pages(path) == 1  # MinerU 页数对照也不算空白页
+
+
+def _grid(xs, ys):
+    hs = [(y, xs[0], xs[-1]) for y in ys]
+    vs = [(x, ys[-1], ys[0]) for x in xs]
+    return (xs, ys, hs, vs)
+
+
+def test_collapsed_table_rows_are_split_into_their_cells():
+    """#17：a434e6e1（eCTD验证标准）每一行是一次画出的，pypdf 只给整段起点，表头读成一格“序号描述说明严重程度”。"""
+    table = _grid([52, 94, 329, 730, 783], [541, 520, 498, 481])
+    frags = [_frag(53.8, 526, "序号 描述 说明 严重程度", 11.4),
+             _frag(53.3, 486.6, "1.1 文件数量统计 显示当前序列中包含的所有文件的数量。 提示信息", 8.9),
+             _frag(53.3, 503, "1.2 文件大小统计 显示当前序列所有文件的总容量大小。 提示信息", 8.9)]
+    rows = pdf_text._table_markdown(table, frags).splitlines()
+    assert rows[0] == "| 序号 | 描述 | 说明 | 严重程度 |"
+    assert "| 1.1 | 文件数量统计 | 显示当前序列中包含的所有文件的数量。 | 提示信息 |" in rows
+    # 只有一格画出了格子（不是整张表塌缩）、英文词之间的空格：不拆
+    one = [_frag(53.8, 526, "序号", 11.4), _frag(96, 526, "Population pharmacokinetic(s) 群体药代动力学", 8.9)]
+    assert pdf_text._table_markdown(table, one).splitlines()[0].startswith("| 序号 | Population pharmacokinetic(s)")

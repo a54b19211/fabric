@@ -541,18 +541,52 @@ def _table_markdown(table, frags):
                 parent[find((r, c))] = find((r, c + 1))
             if r + 1 < rows and not hline_at(r + 1, xmid):
                 parent[find((r, c))] = find((r + 1, c))
-    members = {}
-    for f in frags:
-        c = bisect.bisect_right(xs, f["x"] + 0.5) - 1
-        r = bisect.bisect_right([-y for y in ys], -f["y"]) - 1
-        r, c = min(max(r, 0), rows - 1), min(max(c, 0), cols - 1)  # 压在边线上的字算进最近的格，不丢
-        members.setdefault(find((r, c)), []).append(f)
     rights = {}
     for (r, c) in parent:
         k = find((r, c))
         rights[k] = max(rights.get(k, 0), xs[c + 1])
+    members = _members([_place(f, xs, ys, find, rights) for f in frags], rows)
     texts = {k: _cell_text(v, rights[k]) for k, v in members.items()}
     return markdown_table(_span_grid(rows, cols, find, texts))
+
+
+def _members(placed, rows) -> dict:
+    """{格: 字段}。按空格拆开的段（_place）只在整张表塌缩（至少一半行数的段从第一列画出了格子）时采用（B11 #17）。"""
+    collapsed = sum(1 for p in placed if len(p) > 1) >= max(2, rows // 2)
+    members = {}
+    for p in placed:
+        for piece, key, original in (p if collapsed else p[:1]):
+            members.setdefault(key, []).append(piece if collapsed else original)
+    return members
+
+
+def _place(f, xs, ys, find, rights):
+    """一段字放进哪一格：[(字段, 格, 原来的字段)]；画出了格子的一段按空格拆开（_spill）时有几项。"""
+    rows, cols = len(ys) - 1, len(xs) - 1
+    c = bisect.bisect_right(xs, f["x"] + 0.5) - 1
+    r = bisect.bisect_right([-y for y in ys], -f["y"]) - 1
+    r, c = min(max(r, 0), rows - 1), min(max(c, 0), cols - 1)  # 压在边线上的字算进最近的格，不丢
+    starts = [cc for cc in range(c, cols) if cc == c or find((r, cc)) != find((r, cc - 1))]
+    if c > 0 or any(r > 0 and find((r - 1, cc)) == find((r, cc)) or r + 1 < rows and find((r + 1, cc)) == find((r, cc))
+                    for cc in starts):
+        starts = starts[:1]  # 只拆从第一列起画的一行；上下合并的格（一段字可能是几行的）不拆
+    return [(piece, find((r, cc)), f) for piece, cc in _spill(f, starts, xs, rights[find((r, c))])]
+
+
+_CELL_GAP = re.compile(r"(?<=[^\x00-\x7f]) +|(?<=[\x00-\x7f]) +(?=[^\x00-\x7f])")
+
+
+def _spill(f, starts, xs, right):
+    """一段字画出了它所在的格（按字宽估算超出格子右边一个字以上）、又有空格隔开：这一行表格是一次画出的（pypdf 只给
+    整段的起点，a434e6e1 的“1.1 文件数量统计 显示……。 提示信息”全落进第 1 格，B11 #17），按空格拆开，依次放进这一格
+    和右边的格（starts：这一格和右边每个格的第一列）；段数比格数多时不拆，英文词之间的空格不算（“Population
+    pharmacokinetic(s)”）。返回 [(字段, 列)]。"""
+    parts = _CELL_GAP.split(f["text"].strip())
+    if len(parts) < 2 or len(parts) > len(starts) \
+            or f["x"] + _width("".join(parts), f["size"]) <= right + f["size"]:
+        return [(f, starts[0])]
+    return [({**f, "text": part, "x": f["x"] if i == 0 else xs[starts[i]] + 0.5}, starts[i])
+            for i, part in enumerate(parts)]
 
 
 def _span_grid(rows, cols, find, texts):
