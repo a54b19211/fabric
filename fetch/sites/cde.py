@@ -7,16 +7,19 @@ CONFIG = {
     "name": "国家药品审评中心",
     "url_pattern": "cde.org.cn",
     "start_urls": [
-        "https://www.cde.org.cn/main/news/listpage/545cf855a50574699b46b26bcb165f32",     # 新闻中心
+        "https://www.cde.org.cn/main/news/listpage/545cf855a50574699b46b26bcb165f32",     # 新闻中心 / 政务新闻
+        "https://www.cde.org.cn/main/news/listpage/3cc45b396497b598341ce3af000490e5",     # 新闻中心 / 工作动态
         "https://www.cde.org.cn/main/policy/listpage/9f9c74c73e0f8f56a8bfbc646055026d",   # 政策法规
+        "https://www.cde.org.cn/main/xxgk/listpage/28a50ba4229862e29ebdf9765b5412ad",     # 信息公开 / 其他公开信息
     ],
     "max_pages": 200,
 
     # ── 列表页解析 ──
     "wait_selector": "div.news_item",
-    # 新闻中心的条目链到 viewInfoCommon；政策法规的条目链到 /main/policy/view/…（还有 regulatview、zcjdview），
-    # 有的条目直接链到药监局、市场监管总局的网站，不是本站页面，不取
-    "list_item_selector": "div.news_item a[href*='viewInfoCommon'], div.news_item a.right_default[href^='/main/policy/']",
+    # 新闻中心的条目链到 viewInfoCommon，图片新闻链到 /main/newspic/view/（详情页是同一种正文区）；政策法规的条目链到
+    # /main/policy/view/…（还有 regulatview、zcjdview），有的条目直接链到药监局、市场监管总局的网站，不是本站页面，不取
+    "list_item_selector": ("div.news_item a[href*='viewInfoCommon'], div.news_item a[href^='/main/newspic/view/'], "
+                           "div.news_item a.right_default[href^='/main/policy/']"),
 
     # ── 翻页配置 ──
     "pagination": {
