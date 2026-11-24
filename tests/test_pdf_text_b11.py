@@ -119,3 +119,32 @@ def test_collapsed_table_rows_are_split_into_their_cells():
     # 只有一格画出了格子（不是整张表塌缩）、英文词之间的空格：不拆
     one = [_frag(53.8, 526, "序号", 11.4), _frag(96, 526, "Population pharmacokinetic(s) 群体药代动力学", 8.9)]
     assert pdf_text._table_markdown(table, one).splitlines()[0].startswith("| 序号 | Population pharmacokinetic(s)")
+
+
+def _rar4(entries):
+    """手写的 RAR 4.x：主文件头 + 每个文件一个文件头（名字 GBK、内容不压缩）+ 结束块。"""
+    import struct
+
+    out = b"Rar!\x1a\x07\x00" + struct.pack("<HBHH", 0, 0x73, 0, 13) + b"\x00" * 6
+    for name, data, flags in entries:
+        raw = name.encode("gbk")
+        body = struct.pack("<IIBIIBBHI", len(data), len(data), 2, 0, 0, 29, 0x30, len(raw), 0x20) + raw
+        out += struct.pack("<HBHH", 0, 0x74, 0x8000 | flags, 7 + len(body)) + body + data
+    return out + struct.pack("<HBHH", 0, 0x7B, 0x4000, 7)
+
+
+def test_rar_attachment_text_is_its_file_listing(tmp_path):
+    """#10 / F6：64edaca1 的“eCTD技术规范V1.1及附件包.rar”记 unsupported，库里不知道包里有什么。"""
+    import hashlib
+
+    from clean import attachment_parse as ap
+
+    path = tmp_path / "x.bin"
+    path.write_bytes(_rar4([("附件2\\eCTD技术规范V1.1.pdf", b"%PDF-1.4 x", 0), ("附件2\\附件包", b"", 0x00E0),
+                            ("附件2\\附件包\\cn-cv.xsd", b"<xsd/>", 0)]))
+    out = ap.parse_file(store_path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), file_ext=".bin")
+    assert (out["status"], out["parse_method"], out["file_ext"]) == ("parsed", "archive_listing", ".rar")
+    assert out["text"] == "压缩包内文件（2 个）：\n\n- 附件2/eCTD技术规范V1.1.pdf\n- 附件2/附件包/cn-cv.xsd"
+    path.write_bytes(b"Rar!\x1a\x07\x01\x00 rar5")  # RAR 5：读不出，照旧 unsupported
+    out = ap.parse_file(store_path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), file_ext=".bin")
+    assert out["status"] == "unsupported"

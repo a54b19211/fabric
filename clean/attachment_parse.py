@@ -90,7 +90,9 @@ v13（2026-11-24，CDE 审计 B11，clean.pdf_text）：
 - 空白页（没有字、也没有图片/表单 XObject）不算读不出字的页，也不计入 MinerU 的页数对照（7fd0bc7b、57895ab8 的第 2 页空白，
   以前整份交 MinerU、丢贴图标题、记 incomplete:pages:1/2，F5）；
 - 表格整行一次画出（pypdf 只给整段起点）、全落进第 1 格的：从第一列起、按字宽估算明显画出格子、和中文相邻处有空格的一段，
-  按空格拆进这一格和右边的格（段数不多于格数、不是上下合并格、整张表至少一半行这样才拆；英文词间空格不拆）（a434e6e1，#17）。
+  按空格拆进这一格和右边的格（段数不多于格数、不是上下合并格、整张表至少一半行这样才拆；英文词间空格不拆）（a434e6e1，#17）；
+- .rar 附件（RAR 4.x）：正文是包里的文件清单（不解压；clean.archive_list，parse_method=archive_listing）；RAR 5、加密
+  文件头照旧 unsupported（3 个 CDE .rar，#10 / F6）。
 同一文件只复用 v13 自己的结果。
 """
 
@@ -102,6 +104,8 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+
+from clean import archive_list
 
 PROCESSOR_VERSION = "datafabric.attachment_parse.v13"
 # 旧版本的结果不再沿用（v4–v7 改了输出，见模块说明）
@@ -468,6 +472,8 @@ def parse_file(*, store_path: str, sha256: str, file_ext: str | None = None, **_
             head = stream.read(4 * 1024 * 1024)
         if is_web_page(head):  # 存成附件的其实是一个网页（旧采集把 CDE 的相关新闻页当成了附件）：写明，不当成未知文件
             return _result("unsupported", error="html_page_not_a_file", ext=".html")
+        if archive_list.is_rar(head):  # .rar：正文是包里的文件清单（不解压，B11 #10）
+            return _rar_listing(path)
         ext = _sniff(head)
     if ext not in SUPPORTED:
         return _result("unsupported", ext=ext)
@@ -476,6 +482,14 @@ def parse_file(*, store_path: str, sha256: str, file_ext: str | None = None, **_
         copy = Path(work) / ("original" + ext)
         shutil.copyfile(path, copy)
         return without_text_layer(_parse_copy(copy, ext), path.stat().st_size)
+
+
+def _rar_listing(path) -> dict:
+    names = archive_list.rar_names(path)
+    if not names:  # RAR 5、加密文件头、坏包、空包：读不出清单
+        return _result("unsupported", ext=".rar", attempts=["archive_listing:unreadable"])
+    return _result("parsed", text=archive_list.listing(names), method="archive_listing", ext=".rar",
+                   attempts=["archive_listing:ok"])
 
 
 def _unusable_original(path, store_path, sha256, file_ext):
