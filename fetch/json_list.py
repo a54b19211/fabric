@@ -34,6 +34,11 @@ PAGE_SIZE = "50"  # 分页控件里最大的每页条数，翻页次数少
 _WAIT_MS = 20000
 
 
+def _count(value):
+    """列表数据报的总行数：非负整数才算，别的（缺、布尔、负数）当不知道。"""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 class JsonListDriver(JsClickDriver):
     """一行 JSON 一条记录（parse_method=json_row），每翻一页交一批。"""
 
@@ -41,6 +46,7 @@ class JsonListDriver(JsClickDriver):
         super().__init__(site_key, profile, start_url)
         self.spec = profile["json_lists"][start_url]
         self.page_url = start_url.split("#", 1)[0]
+        self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有）
 
     def iter_table_data(self, resume_at: int = 0):
         yield from self._stream(lambda emit: self._crawl(emit, resume_at))
@@ -69,6 +75,7 @@ class JsonListDriver(JsClickDriver):
                     data = self._act(page, api, lambda: page.locator(self.spec.get("submit", "button.searchBtn"))
                                      .first.click())
                 if self.spec.get("tab") and not data.get("total"):
+                    self.total = 0
                     logger.info(f"[列表数据] {self.start_url} 这个页签现在 0 行")
                     return  # 空页签没有分页控件
                 data = self._act(page, api, lambda: self._pager(page, ".layui-laypage-limits select")
@@ -81,6 +88,7 @@ class JsonListDriver(JsClickDriver):
                     if not emit([None] * (skip_pages * size)):  # 前面的行：读取方按位置丢掉，只给占位
                         return
                 total = data.get("total", 0)
+                self.total = _count(total)
                 logger.info(f"[列表数据] {self.start_url} 共 {total} 行，从第 {current} 页读")
                 while current <= self.max_pages:
                     rows = data.get("records") or []

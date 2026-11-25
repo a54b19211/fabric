@@ -96,9 +96,11 @@ def test_a_watch_config_is_checked_against_the_catalog(monkeypatch):
 
 def test_known_stop_is_filled_by_the_cycle_for_newest_first_lists_only():
     pubmed = pubmed_watch()
-    request, start, end = cycle_request(pubmed, {}, NOW)
+    assert cycle_request(pubmed, {}, NOW)[0]["known_stop"] == 0  # never read to its end: read on to the end (F3)
+    bottom = {"bottom_reached_at": NOW.isoformat()}
+    request, start, end = cycle_request(pubmed, bottom, NOW)
     assert request["known_stop"] == KNOWN_STOP and request["query"] == "BRCA1" and start is end is None  # no window
-    again, _, _ = cycle_request(pubmed, {"window_checkpoint": NOW.isoformat()}, NOW)
+    again, _, _ = cycle_request(pubmed, {**bottom, "window_checkpoint": NOW.isoformat()}, NOW)
     assert again["known_stop"] == KNOWN_STOP and again.get("updated_since") is None  # a checkpoint changes nothing here
     assert cycle_request(ct_watch(), {}, NOW)[0]["known_stop"] == 0  # a source with an update window is read by it
     listed = SourceWatch.model_validate(
@@ -185,7 +187,7 @@ def test_a_segment_that_did_not_move_or_stopped_short_without_a_cursor_is_a_fail
 
 
 def test_a_newest_first_cycle_reads_a_few_segments_a_grouped_one_all_its_groups_a_window_to_its_end():
-    state = {"request": {"known_stop": KNOWN_STOP}, "segments": SEGMENTS_PER_CYCLE - 2}
+    state = {"request": {"known_stop": KNOWN_STOP}, "segments": SEGMENTS_PER_CYCLE - 2, "bottom_reached_at": NOW.isoformat()}
     _segment_done(pubmed_watch(), state, MORE, NOW)
     assert state["state"] == "running"
     _segment_done(pubmed_watch(), state, {"next_continuation": {"cursor": "d", "read_count": 200}}, NOW)
@@ -199,7 +201,7 @@ def test_a_newest_first_cycle_reads_a_few_segments_a_grouped_one_all_its_groups_
 
 def test_a_cycle_with_unread_items_is_followed_by_one_full_read():
     unread = {"unread_items": [{"url": "https://x.invalid/9", "reason": "HTTP 403"}]}
-    state = {"request": {"known_stop": KNOWN_STOP}}
+    state = {"request": {"known_stop": KNOWN_STOP}, "bottom_reached_at": NOW.isoformat()}
     _segment_done(pubmed_watch(), state, {**MORE, **unread}, NOW)
     _segment_done(pubmed_watch(), state, {"stop_reason": "reached_known"}, NOW)
     assert state["read_all"] is True  # the unread one may sit behind stored ones: the next cycle does not stop at them
@@ -208,7 +210,7 @@ def test_a_cycle_with_unread_items_is_followed_by_one_full_read():
     _segment_done(pubmed_watch(), full, {"stop_reason": "items_unread", **unread}, NOW)
     assert full["read_all"] is False and full["state"] == "idle" and full["last_success_at"]
     hkex = SourceWatch.model_validate({"id": "h", "request": {"source_id": "hkex", "query": "records"}})
-    assert cycle_request(hkex, {"read_all": True}, NOW)[0]["known_stop"] == KNOWN_STOP  # each group stops on its own
+    assert cycle_request(hkex, {"read_all": True, "bottom_reached_at": NOW.isoformat()}, NOW)[0]["known_stop"] == KNOWN_STOP  # each group stops on its own
 
 
 def stub_runs(monkeypatch, runs):
@@ -234,7 +236,7 @@ def a_run(state, **coverage):
 
 def test_a_failed_segment_is_read_again_in_full_and_three_failures_give_the_cycle_up(monkeypatch):
     calls = stub_runs(monkeypatch, [a_run("failed")] * 3)
-    state = {}
+    state = {"bottom_reached_at": NOW.isoformat()}
     for _ in range(GIVE_UP_AFTER):
         _step(pubmed_watch(), state, NOW)
         assert state["state"] == "failed" and state["error"]["code"] == "source_watch_failed"
@@ -471,3 +473,17 @@ def test_a_browser_read_through_the_environment_proxy_does_not_block_name_resolu
     assert transport.site_only("https://www.fiercepharma.com/x") == []
     monkeypatch.setenv("NO_PROXY", "localhost,.gov.cn")
     assert transport.site_only("https://www.nmpa.gov.cn/x") != []  # 直连的站点照旧只解析自己的域名
+
+
+def test_an_entry_never_read_to_its_end_is_read_on_segment_by_segment_until_it_is():
+    """F3: without bottom_reached_at a newest-first list is not stopped at stored records nor after a few segments;
+    the first segment that reaches the end records it, with the total the site reported."""
+    state = {"request": {"known_stop": 0}, "segments": SEGMENTS_PER_CYCLE + 20}
+    _segment_done(pubmed_watch(), state, MORE, NOW)
+    assert state["state"] == "running" and "bottom_reached_at" not in state
+    _segment_done(pubmed_watch(), state, {"upstream_pagination_exhausted": True, "source_total": 654}, NOW)
+    assert state["state"] == "idle" and state["bottom_reached_at"] == NOW.isoformat() and state["source_total"] == 654
+    assert cycle_request(pubmed_watch(), state, NOW)[0]["known_stop"] == KNOWN_STOP
+    stopped = {"request": {"known_stop": 0}}  # reaching stored records is not reaching the end
+    _segment_done(pubmed_watch(), stopped, {"stop_reason": "reached_known"}, NOW)
+    assert "bottom_reached_at" not in stopped

@@ -110,6 +110,11 @@ def test_a_failed_segment_is_read_again_without_stopping_at_stored_records(targe
     """nmpa has no update window: the cycle reads the list from its top and stops at known_stop stored records. A
     segment that failed is read again in full: stopping at the records the failed try stored would skip the rest."""
     watch(monkeypatch, source="nmpa", query="https://www.nmpa.gov.cn/xxgk/ggtg/index.html")
+    key = source_refresh._key(source_refresh.watches()[0])
+    with target.begin() as conn:  # this list was read to its end before (F3): only then a cycle stops at stored ones
+        conn.execute(text("INSERT INTO fabric_source_watches (watch_key, watch_id, state) VALUES "
+                          "(:key, 'synthetic-watch', CAST(:state AS jsonb))"),
+                     {"key": key, "state": json.dumps({"bottom_reached_at": "2026-11-01T00:00:00+00:00"})})
     source_refresh.refresh_once()
     assert payloads(target)[0]["known_stop"] == 3 and "updated_since" not in payloads(target)[0]
     finish(target, error={"code": "source_read_failed", "message": "SYNTHETIC failure"}, stop="source_failed")
@@ -148,7 +153,8 @@ def test_source_health_gives_the_radar_its_keys_and_refuses_a_closed_source(targ
     source_refresh.refresh_once()
     health = source_refresh.source_health("who_don")
     assert set(health["collection"]) == {"state", "last_recorded_success_at", "last_recorded_failure_at", "scope",
-                                         "coverage"}
+                                         "coverage", "source_total", "stored_current", "missing_from_store"}
+    assert health["collection"]["source_total"] is None  # WHO reports no total: nothing to compare
     assert health["collection"]["state"] == "failed" and health["collection"]["last_recorded_failure_at"]
     [row] = health["watches"]
     assert row["watch_id"] == "synthetic-watch" and row["scope"] == "*" and row["state"] == "failed"

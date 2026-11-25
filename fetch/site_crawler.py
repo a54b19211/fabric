@@ -234,6 +234,7 @@ class _Reader:
         self.skipped: list[dict] = []
         self.position = 0  # 读到第几个父项了（分组读取：这一组里第几条）；停下时的续读位置指向它
         self.group = 0  # 分组读取：读到第几组了；不分组的站点一直是 0
+        self.driver = None  # 列表数据直读的翻页驱动；它报的站上总行数写进读取结果（source_total）
 
     def add(self, record, at=None):
         """一个版本占一个名额（at：填回先占的位置）。"""
@@ -478,7 +479,7 @@ def _site_results(reader, query, resume_at=0):
         return
     if query not in profile.get("start_urls", []):
         raise FabricError("unknown_start_url", "列表入口不在该站点配置的 start_urls 里")
-    driver = make_driver(reader.site, profile, query)
+    driver = reader.driver = make_driver(reader.site, profile, query)
     # 列表数据直读的站点续读时直接跳到续读位置所在的页，前面的行只给占位（下面按位置丢掉）
     table_data = driver.iter_table_data(resume_at) if profile.get("source_type") == "json_list" else \
         driver.iter_table_data()
@@ -660,7 +661,7 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "upstream_pagination_exhausted": exhausted and error is None,
         "stop_reason": stop,
         "error": error,
-        "source_total": None,
+        "source_total": getattr(reader.driver, "total", None),
         "count_drift": None,
         "next_continuation": next_continuation,
         "attachment_coverage": reader.coverage,

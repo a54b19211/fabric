@@ -158,9 +158,8 @@ def _segment_done(watch, state, coverage, now):
         raise FabricError("source_watch_no_cursor", "来源提前停下，又没给续读位置", 503)
     state.update(segments=state.get("segments", 0) + 1, fail_streak=0, retry=False, error=None,
                  unclean=state.get("unclean", False) or bool(coverage.get("unread_items")))
-    incremental = spec(watch.request.source_id).incremental
-    newest_first = incremental.kind == "stop_at_known" and not incremental.by_group
-    enough = newest_first and state["segments"] >= SEGMENTS_PER_CYCLE
+    _note_bottom(state, coverage, now)
+    enough = _enough(watch, state)
     if after and not enough:
         request["continuation"] = after
         state["state"] = "running"
@@ -174,6 +173,22 @@ def _segment_done(watch, state, coverage, now):
     state["read_all"] = state.pop("unclean") and bool(request.get("known_stop"))
     state.update(state="idle", next_check_at=(now + timedelta(seconds=watch.cadence_seconds)).isoformat())
     del state["request"]
+
+
+def _enough(watch, state):
+    """这一周期读够了吗：从新到旧的列表每周期最多读 SEGMENTS_PER_CYCLE 段，但只对读到过底的入口；没读到过底的
+    一段一段续读到底（续读位置每段存在 state 里，进程死了接着读）。"""
+    incremental = spec(watch.request.source_id).incremental
+    newest_first = incremental.kind == "stop_at_known" and not incremental.by_group
+    return newest_first and state["segments"] >= SEGMENTS_PER_CYCLE and bool(state.get("bottom_reached_at"))
+
+
+def _note_bottom(state, coverage, now):
+    """真读到底（不是读到已存的）：记下读到底的时间，以后才许增量（windows.py）；站上报了总数就记下总数。"""
+    if coverage.get("upstream_pagination_exhausted"):
+        state["bottom_reached_at"] = now.isoformat()
+    if isinstance(coverage.get("source_total"), int):
+        state["source_total"] = coverage["source_total"]
 
 
 def _failed(watch, state, exc, now):
@@ -191,7 +206,7 @@ def _failed(watch, state, exc, now):
 
 
 WATCH_FIELDS = ("state", "window_started_at", "window_ended_at", "window_checkpoint", "next_check_at",
-                "last_success_at", "last_failure_at", "active_run_id", "error")
+                "last_success_at", "last_failure_at", "active_run_id", "error", "bottom_reached_at", "source_total")
 
 
 def source_health(source_id):
@@ -212,6 +227,15 @@ def source_health(source_id):
         return max((row[name] for row in rows if row[name]), key=parse_timestamp, default=None)
 
     failing = any(row["state"] in ("failed", "blocked") for row in rows)
+    # 站上总数和库里现行条数（列表记录，不含附件）：单入口的来源才比，站上多于库里就是漏采，报出来，不自动重读
+    stored = gap = None
+    totals = [row["source_total"] for row in rows if isinstance(row["source_total"], int)]
+    if len(rows) == 1 and totals:
+        with records.fabric_engine().begin() as conn:
+            stored = conn.execute(text(
+                "SELECT count(*) FROM fabric_versions WHERE source_id=:s AND NOT is_demo AND replaced_by IS NULL "
+                "AND position('#attachment' in source_record_id)=0"), {"s": source_id}).scalar()
+        gap = max(totals[0] - stored, 0)
     return {
         "source_id": source_id,
         "collection": {  # 这个来源的固定刷新记下的情况，不是整个来源的覆盖
@@ -220,6 +244,9 @@ def source_health(source_id):
             "last_recorded_failure_at": latest("last_failure_at"),
             "scope": "recorded_crawl_task_not_whole_source",
             "coverage": "unknown",
+            "source_total": totals[0] if len(rows) == 1 and totals else None,
+            "stored_current": stored,
+            "missing_from_store": gap,
         },
         "watches": rows,
     }

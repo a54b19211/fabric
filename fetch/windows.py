@@ -4,6 +4,8 @@
   窗口从"检查点（上一周期读完的终点）减重叠天数"读到现在；还没有检查点时回看 lookback_days 天。
   GDELT 只读走完的整点；读到一半停下时，检查点是第一个没读到的窗口（first_unread）。
 - 列表从新到旧的来源（stop_at_known）：每个周期从第一页读起，连续 KNOWN_STOP 条已存且没变就停（reached_known）。
+  前提是这个入口读到过底（state["bottom_reached_at"]，设计稿 F3）：从没读到过底的入口不这样停，一段一段续读到底，
+  否则在空库或读了一半的入口上会在前几条已存的上提前停，后面的永远读不到（CDE 指导原则 58/654）。
   上一周期有条目读不到（state["read_all"]）时这一周期不这样停，整份读。分组读取的来源（港交所、NCCN）每组各自停，
   每组最多读最新的 GROUP_LIMIT 条（fetch.site_crawler），不用 read_all。
 - 明确清单、整份重读（full_reread）的来源：不加窗口，读到底。
@@ -27,7 +29,7 @@ def cycle_request(watch, state: dict, now: datetime) -> tuple[dict, datetime | N
     source, incremental = watch.request.source_id, spec(watch.request.source_id).incremental
     if request["source_record_ids"] or incremental.kind in ("fixed_ids", "full_reread", "stop_at_known"):
         if incremental.kind == "stop_at_known" and not request["source_record_ids"] and (
-                incremental.by_group or not state.get("read_all")):
+                incremental.by_group or not state.get("read_all")) and state.get("bottom_reached_at"):
             request["known_stop"] = KNOWN_STOP
         return request, None, None
     checkpoint = state.get("window_checkpoint")
