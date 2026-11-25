@@ -65,7 +65,7 @@ def test_uploaded_pdf_is_a_fixed_version_and_is_parsed_with_page_locators(chain,
         "success": True, "markdown": "Local import evidence",
         "content_list": [{"type": "text", "text": "Local import evidence", "page_idx": 0}]})
     assert derived_text.process(batch=10, sources={"local_files"}, retry_after_seconds=0) == {
-        "parsed": 1, "failed": 0, "unsupported": 0}
+        "parsed": 1, "failed": 0, "unsupported": 0, "incomplete": 0}
     got = derived_text.for_versions("local_files", True, [version], "current", datetime.now(timezone.utc))
     entry = got["versions"][version]
     assert entry["status"] == "parsed" and entry["locator_kind"] == "pdf_page"
@@ -93,7 +93,7 @@ def test_pubmed_pmc_fulltext_links_to_its_same_run_article_and_parses_as_jats(ch
     assert dict(link) == {"parent_record_id": "111", "parent_version_id": article,
                           "link_basis": "same_run_parent_version"}
     assert derived_text.process(batch=10, sources={"pubmed"}, retry_after_seconds=0) == {
-        "parsed": 1, "failed": 0, "unsupported": 0}
+        "parsed": 1, "failed": 0, "unsupported": 0, "incomplete": 0}
     got = derived_text.for_versions("pubmed", False, [attachment], "current", datetime.now(timezone.utc))
     entry = got["versions"][attachment]
     assert entry["status"] == "parsed" and entry["locator_kind"] == "jats_section"

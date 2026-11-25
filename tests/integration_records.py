@@ -682,12 +682,12 @@ def test_attachment_parsed_once_with_retry_on_failure_and_read_with_visibility(p
     answers = iter([{"success": False, "markdown": "", "error": "timeout"},
                     {"success": True, "markdown": "# 附件\n\n药品注册证书信息。", "error": ""}])
     monkeypatch.setattr(ap, "_mineru", lambda p: next(answers))
-    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 0, "failed": 1, "unsupported": 0}
+    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 0, "failed": 1, "unsupported": 0, "incomplete": 0}
     now = datetime.now(timezone.utc)
     got = derived_text.for_versions("nmpa", False, [version], "current", now)["versions"][version]
     assert got["status"] == "failed" and got["error"] == "parser_failed" and got["attempt"] == 1
-    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 1, "failed": 0, "unsupported": 0}
-    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 0, "failed": 0, "unsupported": 0}
+    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 1, "failed": 0, "unsupported": 0, "incomplete": 0}
+    assert derived_text.process(batch=10, retry_after_seconds=0) == {"parsed": 0, "failed": 0, "unsupported": 0, "incomplete": 0}
     got = derived_text.for_versions("nmpa", False, [version], "current", now + timedelta(seconds=0))["versions"][version]
     assert got["status"] == "parsed" and got["attempt"] == 2 and got["text"].endswith("药品注册证书信息。")
     assert got["parse_method"] == "mineru" and got["processor_version"] == ap.PROCESSOR_VERSION
@@ -746,7 +746,7 @@ def test_an_attachment_being_parsed_is_skipped_by_a_second_worker(pg, tmp_path, 
 
     monkeypatch.setattr(ap, "_mineru", slow_parse)
     assert derived_text.process(batch=5, retry_after_seconds=0)["parsed"] == 1
-    assert second == [{"parsed": 0, "failed": 0, "unsupported": 0}]
+    assert second == [{"parsed": 0, "failed": 0, "unsupported": 0, "incomplete": 0}]
     with pg.begin() as conn:
         assert conn.execute(text("SELECT count(*) FROM derived_clean_text")).scalar_one() == 1
 
@@ -791,7 +791,7 @@ def test_attachment_links_to_the_fixed_parent_version_of_the_same_run(pg, tmp_pa
         {"parent_record_id": page_url, "parent_version_id": page_version, "link_basis": "same_run_parent_version"}
     ]
     assert entry["locator_kind"] == "pdf_page" and entry["segments"][0]["page"] == 3
-    assert entry["text"].startswith("〔第3页〕")
+    assert entry["text"] == "正文"  # no page marks in the text any more (attachment_parse A11): the page is in segments
     # 按旧库链接补抓（父页面没重读）：父版本未知，如实记录
     legacy, _ = _fetch_attachment(tmp_path, "link-legacy")
     derived_text.process(batch=5, retry_after_seconds=0)

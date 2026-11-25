@@ -1,18 +1,46 @@
 """The WHO backfill over the real fabric library (isolated PostgreSQL): its legs are fetch runs, the receipt lands
 in their coverage, and only the versions the backfill created are listed there as background."""
 
-import integration_publication as publication_fixtures
+import os
+from uuid import uuid4
+
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from test_who_backfill import UNTIL, WhoStandIn
 
 from fetch import rate
 from fetch.sources import read_public
 from ops.who_backfill import SINCE, Counts, backfill_who
 from store import records
+from store.migrations import runner
 from store.record_models import FetchRequest
 
-databases = publication_fixtures.databases
+
+
+@pytest.fixture
+def databases(monkeypatch):
+    """A throwaway schema on the isolated test PostgreSQL with the fabric migrations applied (the fixture used to come
+    from the publication tests, deleted with the graph in cd28b22)."""
+    url = os.environ.get("DATAFABRIC_DATABASE_URL")
+    if not url:
+        pytest.skip("Explicit isolated PostgreSQL required")
+    parsed = make_url(url)
+    assert parsed.host == "127.0.0.1" and (parsed.port, parsed.database) in {
+        (18436, "zk_fabric_test"), (18636, "zk_fabric_identity_test")}
+    admin, name = create_engine(url), "test_who_backfill_" + uuid4().hex
+    with admin.begin() as conn:
+        conn.execute(text("CREATE SCHEMA " + name))
+    target = create_engine(url, connect_args={"options": "-csearch_path=" + name})
+    monkeypatch.setattr(records, "fabric_engine", lambda: target)
+    runner.apply("fabric", target)
+    try:
+        yield None, target
+    finally:
+        target.dispose()
+        with admin.begin() as conn:
+            conn.execute(text("DROP SCHEMA " + name + " CASCADE"))
+        admin.dispose()
 
 
 @pytest.fixture(autouse=True)
