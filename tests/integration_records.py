@@ -306,9 +306,9 @@ def test_version_differences_name_the_previous_version(pg):
     assert differences(first_seen, v2) == {v2: {"state": "not_visible"}}  # v2 was not stored yet
 
 
-def test_a_migrated_legacy_version_keeps_its_own_chain(pg):
-    """A legacy version migrated into its real source (fetch/legacy_migration.py) neither replaces the source's own
-    current version nor becomes what the next fetch is compared with."""
+def test_a_migrated_legacy_version_is_born_replaced_by_the_sources_own_version(pg):
+    """A legacy version migrated into its real source (fetch/legacy_migration.py) never becomes a second current
+    version: when the source's own version exists, the migrated one is stored already replaced by it (F2)."""
     from fetch.legacy_migration import CONVERTER
 
     native = _fetch_study("NCT09990004", "role-native").version_ids[0]
@@ -319,9 +319,38 @@ def test_a_migrated_legacy_version_keeps_its_own_chain(pg):
         records=[ArchiveRecord(source_record_id="NCT09990004", record_kind="trial", raw_content=json.dumps(envelope))]),
         "role-migrated").version_ids[0]
     assert _fetch_study("NCT09990004", "role-native-again").coverage["new_version_count"] == 0
-    assert _chain(pg, "clinicaltrials", "NCT09990004") == [(native, None), (migrated, None)]
+    assert _chain(pg, "clinicaltrials", "NCT09990004") == [(native, None), (migrated, native)]
     now = datetime.now(timezone.utc)
     assert store.visible_versions("clinicaltrials", False, "current", now, ["NCT09990004"]) == {"NCT09990004": native}
+
+
+def test_the_sources_own_version_replaces_a_migrated_current_one(pg):
+    """Migrated first, then the source's own fetch: the own version becomes the only current one."""
+    from fetch.legacy_migration import CONVERTER
+
+    envelope = dict(json.loads(_study("NCT09990006")),
+                    legacy_migration={"converter": CONVERTER, "legacy_version_id": "b" * 64})
+    migrated = store.import_archive(ArchiveImport(
+        source_id="clinicaltrials", is_demo=False, scope_description="synthetic legacy migration", declared_count=1,
+        records=[ArchiveRecord(source_record_id="NCT09990006", record_kind="trial", raw_content=json.dumps(envelope))]),
+        "role-migrated-first").version_ids[0]
+    native = _fetch_study("NCT09990006", "role-native-later").version_ids[0]
+    assert _chain(pg, "clinicaltrials", "NCT09990006") == [(migrated, native), (native, None)]
+
+
+def test_a_second_current_version_is_refused_by_the_database(pg):
+    """V056: the unique index refuses a second current version of one record, whatever writes it."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+
+    native = _fetch_study("NCT09990007", "unique-native").version_ids[0]
+    with pytest.raises(IntegrityError):
+        with pg.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO fabric_versions (version_id,source_id,is_demo,source_record_id,record_kind,first_seen_at,"
+                "received_at,published_seq,payload) SELECT :id,source_id,is_demo,source_record_id,record_kind,"
+                "first_seen_at,received_at,published_seq+100000,payload FROM fabric_versions WHERE version_id=:v"),
+                {"id": "c" * 64, "v": native})
 
 
 def test_two_fetches_of_the_same_change_at_once_store_it_once(pg):

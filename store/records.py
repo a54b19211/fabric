@@ -177,7 +177,8 @@ def _role(projected) -> str:
 
 
 def _current(conn, source_id, is_demo, record_id, role="source_record"):
-    """这条记录现在的版本（没有被 replaced_by 指走的最新一个）：version_id、fingerprint；没有指纹的老版本另带原件。"""
+    """这条记录现在的版本（replaced_by 为空的那个，最多一个）：version_id、fingerprint；没有指纹的老版本另带原件。
+    role 是要比的身份：现版不是这个身份（例如来源自己抓到时现版是迁入的），就当没有现版，新原件存成新版本。"""
     return conn.execute(text(
         "SELECT version_id, fingerprint, CASE WHEN fingerprint IS NULL THEN payload->>'raw_content' END AS raw_content "
         "FROM fabric_versions "
@@ -214,26 +215,26 @@ def stored_unchanged(source_id, item) -> bool:
 
 def _publish(conn, run, prepared, now, coverage, *, error=None, available_at=None):
     """把一次运行读到的原件存成版本（调用方的事务里），然后结束这次运行。prepared：[(原件, 投影)]。
-    available_at：档案导入声明的公开可见时间（只给 public_history_reconstruction 模式用）。"""
+    available_at：档案导入声明的公开可见时间（只给 public_history_reconstruction 模式用）。
+    一条记录（来源、是否演示、记录号）任何时刻只有一个现行版本（V056 的唯一索引兜底）：来源自己的版本优先；
+    旧库迁入的版本遇到来源自己的现版，生来就不是现行版本（replaced_by 在写入时就指向那个现版）。"""
     source_id, is_demo = run["source_id"], run["is_demo"]
     seq = _source(conn, source_id, lock=True)["published_seq"]
     version_ids, new_ids = [], []
     for item, projected in prepared:
         fp = fingerprint(source_id, item.raw_content)
-        current = _current(conn, source_id, is_demo, item.source_record_id, _role(projected))
+        role = _role(projected)
+        current = _current(conn, source_id, is_demo, item.source_record_id, role)
         if _same(conn, source_id, current, fp):
             version_ids.append(current["version_id"])  # 没变：不存
-            if _role(projected) == "source_record":
-                _retire_migrated(conn, source_id, is_demo, item.source_record_id, current["version_id"])
             continue
+        native = None if role == "source_record" else             _current(conn, source_id, is_demo, item.source_record_id, "source_record")
         seq += 1
         version_id = sha256(f"{source_id}|{item.source_record_id}|{fp}|{seq}")
-        _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at)
-        if current is not None:
-            conn.execute(text("UPDATE fabric_versions SET replaced_by=:new WHERE version_id=:old"),
-                         {"new": version_id, "old": current["version_id"]})
-        if _role(projected) == "source_record":
-            _retire_migrated(conn, source_id, is_demo, item.source_record_id, version_id)
+        if native is None:
+            _retire_current(conn, source_id, is_demo, item.source_record_id, version_id)
+        _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at,
+                        replaced_by=native["version_id"] if native else None)
         version_ids.append(version_id)
         new_ids.append(version_id)
     _link_attachments(conn, run, prepared, version_ids)
@@ -244,14 +245,12 @@ def _publish(conn, run, prepared, now, coverage, *, error=None, available_at=Non
     _close_run(conn, run, version_ids, new_ids, coverage, error, now)
 
 
-def _retire_migrated(conn, source_id, is_demo, record_id, version_id):
-    """来源自己抓到了这条记录（source_record 版本）：旧库迁入的版本（migrated_record，如 NMPA 的 legacy_capture）
-    不再是现行版本，replaced_by 指向来源自己的现版（只补 replaced_by，不删不改原件）。以前两类各比各的，
-    同一记录号两个现行版本，检索出两份（第二轮审计 A-D5、C-P3）。"""
+def _retire_current(conn, source_id, is_demo, record_id, version_id):
+    """新版本 version_id 要成为这条记录的现行版本：先把这条记录所有现行版本（不论来源自己的还是迁入的）的
+    replaced_by 指向它，再写入新版本，唯一索引才不冲突。只补 replaced_by，不删不改原件。"""
     conn.execute(text(
         "UPDATE fabric_versions SET replaced_by=:new WHERE source_id=:source AND is_demo=:demo "
-        "AND source_record_id=:record AND replaced_by IS NULL AND version_id<>:new "
-        "AND payload->'facts'->>'publication_role'='migrated_record'"),
+        "AND source_record_id=:record AND replaced_by IS NULL"),
         {"new": version_id, "source": source_id, "demo": is_demo, "record": record_id})
 
 
@@ -300,7 +299,7 @@ def _retire_mirrors(conn, source_id, is_demo, prepared, version_ids):
              "pattern": "%/" + found.group(1) + ".html%", "tail": "%/" + found.group(1) + ".html"})
 
 
-def _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at):
+def _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at, *, replaced_by=None):
     proof = AvailabilityProof(kind="declared_archive", available_at=available_at) if available_at else \
         AvailabilityProof(kind="unverified")
     payload = VersionRecord(
@@ -311,11 +310,11 @@ def _insert_version(conn, run, item, projected, version_id, fp, seq, now, availa
     )
     conn.execute(text("""
         INSERT INTO fabric_versions (version_id,source_id,is_demo,source_record_id,record_kind,first_seen_at,
-          received_at,proof_available_at,published_seq,fingerprint,payload)
-        VALUES (:id,:source,:demo,:record,:kind,:now,:now,:proof,:seq,:fp,CAST(:payload AS jsonb))"""),
+          received_at,proof_available_at,published_seq,fingerprint,replaced_by,payload)
+        VALUES (:id,:source,:demo,:record,:kind,:now,:now,:proof,:seq,:fp,:replaced,CAST(:payload AS jsonb))"""),
         {"id": version_id, "source": run["source_id"], "demo": run["is_demo"], "record": item.source_record_id,
          "kind": item.record_kind, "now": now, "proof": available_at.upper_bound() if available_at else None,
-         "seq": seq, "fp": fp, "payload": payload.model_dump_json()})
+         "seq": seq, "fp": fp, "replaced": replaced_by, "payload": payload.model_dump_json()})
     conn.execute(text(_DERIVE + " FROM fabric_versions WHERE version_id=:id"), {"id": version_id})
 
 
