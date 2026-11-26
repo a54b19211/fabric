@@ -1,0 +1,206 @@
+"""按计划重采：把指定的定时计划（fetch/catalog.py · WATCHES）一个接一个驱动到这一周期结束，作业在本进程里内联执行。
+
+干什么：和常驻的 run/scheduler.py 走同一条路（source_refresh.refresh_once 一步一步走），只是不经队列和采集工人，
+  由本进程直接跑采集作业，一次一个计划，不并发。只作用于本进程：DATAFABRIC_WATCHES、DATAFABRIC_FETCH_ENABLED 和
+  "作业内联执行"的替换都只改本进程，不动任何服务的配置。
+怎么跑（仓库根目录，一定经 scripts/fabric.sh，用服务的环境；这个命令会写库，库名要显式给）：
+  FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py cde-ftjpz
+  FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py nmpa-zhqyi --max-segments 2
+先决条件：
+  - 环境变量 FABRIC_DB 必须显式给（fabric 或 fabric_check，并且就是 DATAFABRIC_DATABASE_URL 指向的库），否则最后一行
+    {"error": "FABRIC_DB_required"}、退出码 2，什么请求都不发（检查在导入业务模块、连库之前）。
+  - 开头先跑 ops/preflight.py 的自检（国内站点必须直连），有不符就退出（退出码 1），不发请求。
+每个计划结束打印一行 {"watch_id","state","segments","source_total","stored","error"}：state 是 idle、failed、blocked，
+  或 stopped（--max-segments N：每个计划最多读 N 段就停）；stored 是该来源在库里当前版本（replaced_by is null）的条数；
+  error 带底层那次运行的错误码和原话。最后一行 {"ok", "results": [...]}。完整日志：/data/tmp/recollect-<YYYYMMDD>-<watch_id>.log。
+退出码：全部是 idle 或 stopped 为 0，否则 1。
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+ALLOWED_DB = ("fabric", "fabric_check")
+TERMINAL = ("idle", "failed", "blocked")
+MAX_STEPS = 2000  # 一个计划最多走这么多步（旧脚本 /data/tmp/recollect_1125.py 的上限）
+LOG_DIR = Path("/data/tmp")
+
+
+def say(data) -> None:
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+
+
+def db_refusal(env) -> dict | None:
+    """这个进程不许碰库的原因；FABRIC_DB 显式给了、是 fabric 或 fabric_check、并且就是连接串指向的库，才返回 None。"""
+    name = env.get("FABRIC_DB")
+    if not name:
+        return {"error": "FABRIC_DB_required"}
+    if name not in ALLOWED_DB:
+        return {"error": "FABRIC_DB_invalid"}
+    if urlparse(env.get("DATAFABRIC_DATABASE_URL", "")).path != "/" + name:
+        return {"error": "FABRIC_DB_mismatch"}  # 没经 scripts/fabric.sh，连接串没有换成 FABRIC_DB
+    return None
+
+
+def make_due(key: str) -> None:
+    """人手动要重采：上一周期留下的"下次检查时间"不再拦这一步（旧状态是 idle/failed 时，refresh_once 会直接跳过）。"""
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        conn.execute(text("UPDATE fabric_source_watches SET state = state - 'next_check_at' WHERE watch_key = :k"),
+                     {"k": key})
+
+
+def read_state(key: str) -> dict:
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        return conn.execute(text("SELECT state FROM fabric_source_watches WHERE watch_key = :k"), {"k": key}).scalar() or {}
+
+
+def stored_count(source_id: str) -> int:
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        return conn.execute(text("SELECT count(*) FROM fabric_versions WHERE source_id = :s AND replaced_by IS NULL"),
+                            {"s": source_id}).scalar()
+
+
+def run_error(source_id: str, since) -> str | None:
+    """这次重采里这个来源最近一次出错的运行（fabric_runs.error）的错误码和原话。"""
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        row = conn.execute(text("SELECT error FROM fabric_runs WHERE source_id = :s AND created_at >= :t "
+                                "AND error IS NOT NULL ORDER BY created_at DESC LIMIT 1"), {"s": source_id, "t": since}).first()
+    return describe(row[0]) if row else None
+
+
+def describe(error) -> str | None:
+    if not error:
+        return None
+    if isinstance(error, dict):
+        return f"{error.get('code')}: {error.get('message')}"
+    return str(error)
+
+
+def error_text(ended: str, state: dict, source_id: str, since) -> str | None:
+    """计划结束时的错误：监视这一步的错误，加上底层那次运行的错误码和原话。"""
+    if ended == "disabled":
+        return "disabled: the source switches (fabric_sources.read_enabled / fetch_enabled) are off in this database"
+    if ended == "step_limit":
+        return f"step_limit: not finished after {MAX_STEPS} steps"
+    if ended not in ("failed", "blocked"):
+        return None
+    parts = [describe(state.get("error")), run_error(source_id, since)]
+    return " | ".join(part for part in parts if part) or None
+
+
+def inline_job(run):
+    """作业内联执行（和旧脚本一样，不经队列）。作业失败已经记在运行上（fail_job），这里不让它的异常打断重采。"""
+    from fetch.fetch_job import run_fetch_job
+    from store import records
+
+    try:
+        run_fetch_job(run.id, run.attempt)
+    except Exception as exc:  # noqa: BLE001 -- 失败原因在运行记录里，下一步由 source_refresh 读出
+        print(f"job raised {type(exc).__name__}", file=sys.stderr, flush=True)
+    return records.read_run(run.id)
+
+
+def drive(watch: dict, max_segments: int) -> dict:
+    """一个计划走到 idle、failed、blocked（或 --max-segments 的 stopped），返回一行结果；逐步日志写 /data/tmp。"""
+    from sqlalchemy import text
+
+    from fetch import source_refresh
+    from store import records
+
+    os.environ["DATAFABRIC_WATCHES"] = json.dumps([watch])  # 只让这一个计划参与 refresh_once
+    plan = source_refresh.watches()[0]
+    key, source_id = source_refresh._key(plan), plan.request.source_id
+    with records.fabric_engine().begin() as conn:
+        since = conn.execute(text("SELECT clock_timestamp()")).scalar()
+    make_due(key)
+    ended, state = "step_limit", {}
+    with open(LOG_DIR / f"recollect-{datetime.now():%Y%m%d}-{plan.id}.log", "a", encoding="utf-8") as log:
+        for step in range(MAX_STEPS):
+            ran = source_refresh.refresh_once()
+            state = read_state(key)
+            log.write(f"{datetime.now():%H:%M:%S} step={step} state={state.get('state')} segments={state.get('segments')} "
+                      f"source_total={state.get('source_total')} error={describe(state.get('error'))}\n")
+            log.flush()
+            if ran and ran[0]["state"] == "disabled":
+                ended = "disabled"
+            elif state.get("state") in TERMINAL:
+                ended = state["state"]
+            elif max_segments and state.get("segments", 0) >= max_segments:
+                ended = "stopped"
+            else:
+                continue
+            break
+        error = error_text(ended, state, source_id, since)
+        log.write(f"{datetime.now():%H:%M:%S} end state={ended} error={error}\n")
+    return {"watch_id": plan.id, "state": ended, "segments": state.get("segments", 0),
+            "source_total": state.get("source_total"), "stored": stored_count(source_id), "error": error}
+
+
+def finish(data, code: int) -> int:
+    say(data)
+    return code
+
+
+def main(argv=None) -> int:
+    refusal = db_refusal(os.environ)
+    if refusal:  # 还没导入任何业务模块、没连库、没发请求
+        return finish(refusal, 2)
+    parser = argparse.ArgumentParser(description="按计划重采（经 scripts/fabric.sh run，FABRIC_DB 必须显式给）")
+    parser.add_argument("watch_ids", nargs="+", help="fetch/catalog.py · WATCHES 里的计划 id")
+    parser.add_argument("--max-segments", type=int, default=0, help="每个计划最多读几段就停，状态记 stopped（默认读完）")
+    args = parser.parse_args(argv)
+
+    from fetch.catalog import WATCHES
+    from ops.preflight import check_watches
+
+    by_id = {watch["id"]: watch for watch in WATCHES}
+    unknown = [name for name in args.watch_ids if name not in by_id]
+    if unknown:
+        return finish({"error": "unknown_watch", "watch_ids": unknown}, 2)
+    bad = [row for row in check_watches() if not row["ok"]]
+    if bad:
+        for row in bad:
+            say(row)
+        return finish({"error": "preflight_failed", "bad": len(bad)}, 1)
+
+    os.environ["DATAFABRIC_FETCH_ENABLED"] = "true"  # 只在本进程：服务的环境不动
+    from fetch import source_refresh
+
+    source_refresh.fetch_job.enqueue_fetch = inline_job
+    results = []
+    for watch_id in args.watch_ids:
+        try:
+            result = drive(by_id[watch_id], args.max_segments)
+        except Exception as exc:  # noqa: BLE001 -- 一个计划崩了也要出一行，后面的计划不跑
+            result = {"watch_id": watch_id, "state": "failed", "segments": 0, "source_total": None, "stored": None,
+                      "error": f"{type(exc).__name__}: {exc}"}
+        say(result)
+        results.append(result)
+    ok = len(results) == len(args.watch_ids) and all(r["state"] in ("idle", "stopped") for r in results)
+    return finish({"ok": ok, "results": results}, 0 if ok else 1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
