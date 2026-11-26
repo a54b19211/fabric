@@ -450,8 +450,8 @@ def test_the_catalog_watches_are_valid_and_each_names_a_real_list_entry(monkeypa
     from fetch.source_refresh import watches
 
     monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
-    found = watches()
-    assert len(found) == len(catalog.WATCHES) > 30
+    found = watches()  # 配置的全部计划，不分档（调度只读 DATAFABRIC_TIERS 里的档：scheduled_watches）
+    assert len(found) == len(catalog.WATCHES) == 59
     for item in found:
         profile = SITE_PROFILES.get(item.request.source_id)
         if profile is not None:

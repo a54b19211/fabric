@@ -131,6 +131,7 @@ class VersionRecord(Model):
     is_demo: bool
     title: str
     source_url: str | None = None
+    entry: str | None = None  # 这个版本是从哪个入口读到的（列表入口网址，接口来源是查询词）；旧版本和档案导入没有
     raw_content: str
     raw_media_type: str = "application/json"
     raw_sha256: str

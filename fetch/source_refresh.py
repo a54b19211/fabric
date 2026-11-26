@@ -1,5 +1,7 @@
 """定时刷新：来源目录（fetch/catalog.py · WATCHES）里的每个固定刷新（watch）到点就去抓，一段一段读完一个周期。
 环境变量 DATAFABRIC_WATCHES 给了（哪怕是 []）就用它的，测试和不抓的实例用。
+没给 DATAFABRIC_WATCHES 时，调度只读环境变量 DATAFABRIC_TIERS（逗号分隔，默认 must）里那些档的计划：档位在 fetch/plates.json
+（M35），改开关就是改这个环境变量（scheduled_watches）。
 
 常驻派活程序 run/scheduler.py 每隔几秒调一次 refresh_once()，每个到点的 watch 走一步（_step）：
   1. 没有进行中的周期：按 fetch/windows.py 的 cycle_request 定这一周期的请求（更新时间窗口，或"遇到已存的就停"）。
@@ -22,7 +24,7 @@ from datetime import timedelta
 from pydantic import Field, model_validator
 from sqlalchemy import text
 
-from fetch import fetch_job, transport
+from fetch import fetch_job, plates, reconcile, transport
 from fetch.catalog import WATCHABLE, WATCHES, spec
 from fetch.windows import SEGMENTS_PER_CYCLE, cycle_request, first_unread
 from store import records
@@ -56,17 +58,42 @@ class SourceWatch(Model):
         return self
 
 
-def watches():
-    """固定刷新的计划。配置不对报错，一个也不刷新。"""
+def _validated(config):
     try:
-        given = os.environ.get("DATAFABRIC_WATCHES")  # 没给：用来源目录里的计划（fetch/catalog.py · WATCHES）
-        config = json.loads(given) if given is not None else WATCHES
         values = [SourceWatch.model_validate(value) for value in config]
     except (ValueError, TypeError):
         raise FabricError("source_watch_configuration", "固定刷新配置无效") from None
     if len({value.id for value in values}) != len(values):
         raise FabricError("source_watch_configuration", "固定刷新的 id 重复")
     return values
+
+
+def watches():
+    """固定刷新的计划（配置的全部，不分档）。配置不对报错，一个也不刷新。"""
+    try:
+        given = os.environ.get("DATAFABRIC_WATCHES")  # 没给：用来源目录里的计划（fetch/catalog.py · WATCHES）
+        config = json.loads(given) if given is not None else WATCHES
+    except ValueError:
+        raise FabricError("source_watch_configuration", "固定刷新配置无效") from None
+    return _validated(config)
+
+
+def catalog_watches():
+    """来源目录里的全部计划（WATCHES），不看环境变量：对账（fetch/coverage.py）按它一个计划一行。"""
+    return _validated(WATCHES)
+
+
+def scheduled_watches():
+    """调度这一轮要走的计划。DATAFABRIC_WATCHES 给了就全用它的（ops/recollect.py、测试）；没给就是来源目录里的计划，
+    只留 DATAFABRIC_TIERS（逗号分隔，默认 must）里那些档的（档位见 fetch/plates.json，清单里没有的计划不调度）。"""
+    configured = watches()
+    if os.environ.get("DATAFABRIC_WATCHES") is not None:
+        return configured
+    try:
+        tiers, listed = plates.enabled_tiers(), plates.by_watch()
+    except ValueError:
+        raise FabricError("source_watch_configuration", "DATAFABRIC_TIERS 配置无效") from None
+    return [watch for watch in configured if listed.get(watch.id, {}).get("tier") in tiers]
 
 
 def _key(watch):
@@ -80,7 +107,7 @@ def _key(watch):
 def refresh_once():
     """每个到点的 watch 走一步，返回这一轮走了的 [{"watch_id", "state"}]；来源的开关关着的记 "disabled"，不抓。
     没有配置时什么都不做。"""
-    configured = watches()
+    configured = scheduled_watches()
     if not configured:
         return []
     engine = records.fabric_engine()
@@ -173,6 +200,23 @@ def _segment_done(watch, state, coverage, now):
     state["read_all"] = state.pop("unclean") and bool(request.get("known_stop"))
     state.update(state="idle", next_check_at=(now + timedelta(seconds=watch.cadence_seconds)).isoformat())
     del state["request"]
+    if coverage.get("upstream_pagination_exhausted"):  # 这一周期读到底了：页面不报总数的入口在这里对一次账
+        _reconcile(watch, state, now)
+
+
+def _reconcile(watch, state, now):
+    """清单（fetch/plates.json）里 total_from 是 pages 的入口，页面不报总数，只在读到底的那个周期结束时对一次账：这个周期各段
+    rows_listed 之和、当时库里这个入口的条数、skipped、unread（和 dup_rows）记进 state["reconciled"]，对账表（fetch/coverage.py）
+    取它。只在读到底时写，日常增量的周期不改，直到下一次读到底。"""
+    if (plates.by_watch().get(watch.id) or {}).get("total_from") != "pages":
+        return
+    source, entry = watch.request.source_id, watch.request.query
+    with records.fabric_engine().begin() as conn:
+        tally = reconcile.cycle_tally(conn, source, entry, now) or {}
+        stored = reconcile.stored_counts(conn, [(watch.id, source, entry)])[watch.id]
+    state["reconciled"] = {"at": now.isoformat(), "rows_listed": tally.get("rows_listed"), "stored": stored,
+                           "skipped": tally.get("skipped", 0), "unread": tally.get("unread", 0),
+                           "dup_rows": tally.get("dup_rows", 0)}
 
 
 def _enough(watch, state):
@@ -227,15 +271,6 @@ def source_health(source_id):
         return max((row[name] for row in rows if row[name]), key=parse_timestamp, default=None)
 
     failing = any(row["state"] in ("failed", "blocked") for row in rows)
-    # 站上总数和库里现行条数（列表记录，不含附件）：单入口的来源才比，站上多于库里就是漏采，报出来，不自动重读
-    stored = gap = None
-    totals = [row["source_total"] for row in rows if isinstance(row["source_total"], int)]
-    if len(rows) == 1 and totals:
-        with records.fabric_engine().begin() as conn:
-            stored = conn.execute(text(
-                "SELECT count(*) FROM fabric_versions WHERE source_id=:s AND NOT is_demo AND replaced_by IS NULL "
-                "AND position('#attachment' in source_record_id)=0"), {"s": source_id}).scalar()
-        gap = max(totals[0] - stored, 0)
     return {
         "source_id": source_id,
         "collection": {  # 这个来源的固定刷新记下的情况，不是整个来源的覆盖
@@ -244,9 +279,6 @@ def source_health(source_id):
             "last_recorded_failure_at": latest("last_failure_at"),
             "scope": "recorded_crawl_task_not_whole_source",
             "coverage": "unknown",
-            "source_total": totals[0] if len(rows) == 1 and totals else None,
-            "stored_current": stored,
-            "missing_from_store": gap,
         },
         "watches": rows,
     }

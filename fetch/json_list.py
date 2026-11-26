@@ -26,7 +26,7 @@ import re
 from loguru import logger
 
 from fetch import transport
-from fetch.pagination import JsClickDriver
+from fetch.pagination import JsClickDriver, open_list_page
 from fetch.site_profiles import DEFAULT_HEADERS
 from store.record_models import make_uuid
 
@@ -65,7 +65,7 @@ class JsonListDriver(JsClickDriver):
                 page = browser.new_context(user_agent=DEFAULT_HEADERS["User-Agent"], locale="zh-CN").new_page()
                 transport.wait(self.page_url)
                 with page.expect_response(lambda r: api in r.url, timeout=30000 + _WAIT_MS):
-                    page.goto(self.page_url, wait_until="networkidle", timeout=30000)
+                    open_list_page(page, self.page_url)
                 if self.spec.get("tab"):
                     data = self._act(page, api, lambda: page.locator(
                         "li", has_text=re.compile("^" + re.escape(self.spec["tab"]) + "$")).first.click())
@@ -110,8 +110,13 @@ class JsonListDriver(JsClickDriver):
     def _act(page, api, action) -> dict:
         """点一下页面控件，等页面要回的那份列表数据（{records, total, pages, current}）。"""
         transport.wait(page.url)
-        with page.expect_response(lambda r: api in r.url, timeout=_WAIT_MS) as info:
-            action()
+        try:
+            with page.expect_response(lambda r: api in r.url, timeout=_WAIT_MS) as info:
+                action()
+        except Exception:
+            transport.note_error()  # 等不到页面要回的列表数据（超时、控件点不了）
+            raise
+        transport.note_page(info.value)
         body = info.value.json()
         if body.get("code") != 200 or not isinstance(body.get("data"), dict):
             raise RuntimeError(f"列表数据不是预期的格式：code={body.get('code')}")

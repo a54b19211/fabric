@@ -36,7 +36,7 @@ def answering(*answers):
 
 def test_get_waits_before_every_send_resends_a_timeout_at_once_and_waits_after_a_429(log):
     client = answering(httpx.ConnectTimeout("t"), httpx.Response(429), httpx.Response(200, json={"ok": 1}))
-    transport.SENT.update(requests=0, bytes=0)
+    transport.reset_sent()
     response = transport.get(URL, client=client)
     assert response.status_code == 200 and response.json() == {"ok": 1}
     assert log == ["wait", "wait", 10.0, "wait"]  # 超时马上重发；429 先等 10 秒

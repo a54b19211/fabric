@@ -13,6 +13,8 @@ CONFIG = {
         "https://www.cde.org.cn/main/xxgk/listpage/28a50ba4229862e29ebdf9765b5412ad",     # 信息公开 / 其他公开信息
     ],
     "max_pages": 200,
+    # 分页控件上的“共 N 条”（fetch.pagination 读它，写进回执的 source_total）
+    "total_selector": ".layui-laypage",
 
     # ── 列表页解析 ──
     "wait_selector": "div.news_item",

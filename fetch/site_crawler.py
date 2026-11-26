@@ -234,7 +234,9 @@ class _Reader:
         self.skipped: list[dict] = []
         self.position = 0  # 读到第几个父项了（分组读取：这一组里第几条）；停下时的续读位置指向它
         self.group = 0  # 分组读取：读到第几组了；不分组的站点一直是 0
-        self.driver = None  # 列表数据直读的翻页驱动；它报的站上总行数写进读取结果（source_total）
+        self.driver = None  # 翻页驱动；它报的站上总行数（分页控件上的“共 N 条”、列表数据报的 total）写进读取结果（source_total）
+        # 列表网页站点：这一段在列表上走过的条数（含被跳过的外链、非本栏、重复文章），写进读取结果（rows_listed）；其他读法是 None
+        self.rows_listed = None
 
     def add(self, record, at=None):
         """一个版本占一个名额（at：填回先占的位置）。"""
@@ -567,7 +569,9 @@ def _read_detail_pages(request, reader, start):
     seen, articles = -1, set()
     column = (reader.profile.get("list_filters") or {}).get(request.query)
     article_key = reader.profile.get("article_key")
-    with closing(make_driver(reader.site, reader.profile, request.query).iter_detail_urls()) as urls:
+    driver = reader.driver = make_driver(reader.site, reader.profile, request.query)
+    reader.rows_listed = 0
+    with closing(driver.iter_detail_urls()) as urls:
         for url in urls:  # 读满不再要，浏览器就收工，不再翻下一页
             seen += 1
             if seen < start_i:
@@ -585,13 +589,19 @@ def _read_detail_pages(request, reader, start):
                 # 别站的链接；栏目里不采的子栏（器械、化妆品、图解）；同一篇文章在列表里出现第二次（一篇一条记录）
                 reader.skipped.append({"url": url, "reason": reason})
                 reader.position = seen + 1
+                reader.rows_listed += 1
                 continue
             try:
                 reader.page(url, skip_attachments=start_a if first else 0,
                             record_page=not (first and start_recorded))
+            except transport.Stop as stop:
+                if stop.reason == transport.KNOWN:  # 读到旧的了：这一行已经读完，算走过的
+                    reader.rows_listed += 1
+                raise
             except Exception as exc:  # noqa: BLE001 -- 这一页读不出来：和接口站点的 ItemUnreadable 一样记下，接着读下一页
                 reader.skip(ItemUnreadable(url, _why(exc)))
             reader.position = seen + 1  # 这一项读完了：下一页列表要在这之后才取，停在那里就从下一项接
+            reader.rows_listed += 1
     if seen < 0:
         raise FabricError("list_empty", LIST_EMPTY)
 
@@ -662,6 +672,7 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "stop_reason": stop,
         "error": error,
         "source_total": getattr(reader.driver, "total", None),
+        "rows_listed": reader.rows_listed,
         "count_drift": None,
         "next_continuation": next_continuation,
         "attachment_coverage": reader.coverage,

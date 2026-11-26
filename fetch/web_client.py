@@ -220,32 +220,37 @@ def fetch_page(url: str, wait_selector: str = None, disable_resources: bool = Tr
     transport.wait(url)
     cookies: list[dict] = []
 
-    if use_simple_fetch:
-        page = Fetcher.get(
-            url,
-            stealthy_headers=True,
-            follow_redirects=True,
-            timeout=SIMPLE_FETCH_TIMEOUT,
-            retries=SIMPLE_FETCH_TRIES,
-        )
-    else:
-        def _collect_cookies(pw_page):
-            try:
-                cookies.extend(pw_page.context.cookies())
-            except Exception:
-                pass
+    try:
+        if use_simple_fetch:
+            page = Fetcher.get(
+                url,
+                stealthy_headers=True,
+                follow_redirects=True,
+                timeout=SIMPLE_FETCH_TIMEOUT,
+                retries=SIMPLE_FETCH_TRIES,
+            )
+        else:
+            def _collect_cookies(pw_page):
+                try:
+                    cookies.extend(pw_page.context.cookies())
+                except Exception:
+                    pass
 
-        page = StealthyFetcher.fetch(
-            url,
-            headless=True,
-            network_idle=network_idle,
-            disable_resources=disable_resources,
-            timeout=30000,
-            wait_selector=wait_selector,
-            solve_cloudflare=solve_cloudflare,
-            page_action=_collect_cookies,
-            extra_flags=transport.site_only(url),
-        )
+            page = StealthyFetcher.fetch(
+                url,
+                headless=True,
+                network_idle=network_idle,
+                disable_resources=disable_resources,
+                timeout=30000,
+                wait_selector=wait_selector,
+                solve_cloudflare=solve_cloudflare,
+                page_action=_collect_cookies,
+                extra_flags=transport.site_only(url),
+            )
+    except Exception:
+        transport.note_error()  # 连不上、超时、浏览器打不开：回执里记一个 error
+        raise
+    transport.note_page(page)  # 最终那次响应的状态码（浏览器经跳转、脚本挑战后落在哪个响应就是哪个）
 
     logger.info(f"页面抓取成功: {url} | 状态码: {page.status}")
 

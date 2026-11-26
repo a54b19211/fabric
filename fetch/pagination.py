@@ -25,6 +25,17 @@ from fetch.site_profiles import DEFAULT_HEADERS, SITE_PROFILES
 from fetch.web_client import fetch_page
 from store.record_models import make_uuid
 
+
+def open_list_page(pw_page, url: str, timeout: int = 30000) -> None:
+    """浏览器打开列表页（等网络空闲），记它这次响应的状态码；打不开记一个 error。只加计数，行为同 pw_page.goto。"""
+    try:
+        response = pw_page.goto(url, wait_until="networkidle", timeout=timeout)
+    except Exception:
+        transport.note_error()
+        raise
+    transport.note_page(response)  # goto 在没有发生导航时回 None：note_page 不记
+
+
 # ===================================================================
 #  基类
 # ===================================================================
@@ -45,6 +56,7 @@ class BasePaginationDriver(ABC):
         self.disable_resources = self.site_cfg.get("disable_resources", True)
         self.solve_cloudflare = self.site_cfg.get("solve_cloudflare", False)
         self.use_simple_fetch = self.site_cfg.get("use_simple_fetch", False)
+        self.total = None  # 站上总条数：分页控件上的“共 N 条”（站点配置 total_selector）；读不到是 None
 
     def iter_detail_urls(self):
         """
@@ -281,9 +293,10 @@ class JsClickDriver(BasePaginationDriver):
                 ctx = browser.new_context(user_agent=ua, locale="zh-CN")
                 pw_page = ctx.new_page()
                 transport.wait(self.start_url)  # 打开列表页、点下一页之前都等一下这个站点的限速
-                pw_page.goto(self.start_url, wait_until="networkidle", timeout=30000)
+                open_list_page(pw_page, self.start_url)
                 if self.wait_sel:
                     pw_page.wait_for_selector(self.wait_sel, timeout=15000)
+                self.total = self._read_total(pw_page)
 
                 page_count = 0
                 while page_count < self.max_pages:
@@ -340,6 +353,22 @@ class JsClickDriver(BasePaginationDriver):
                 finally:
                     browser.close()
 
+    def _read_total(self, pw_page):
+        """分页控件上的“共 N 条”（站点配置 total_selector 指的元素，如 layui 的 .layui-laypage）→ 站上总条数。没配、
+        控件没出来、没有“共 N 条”都是 None。只读页面，不点、不翻。"""
+        selector = self.site_cfg.get("total_selector")
+        if not selector:
+            return None
+        try:
+            pw_page.wait_for_selector(selector, state="visible", timeout=5000)
+        except Exception:  # noqa: BLE001 -- 没有分页控件：不知道总数，读取照常
+            return None
+        for el in pw_page.query_selector_all(selector):
+            found = re.search(r"共\s*(\d+)\s*条", el.inner_text() or "") if el.is_visible() else None
+            if found:
+                return int(found.group(1))
+        return None
+
     # ── 表格直提模式 ────────────────────────────────────────────────
 
     def _playwright_crawl_tables(self, emit) -> None:
@@ -360,7 +389,7 @@ class JsClickDriver(BasePaginationDriver):
                 ctx = browser.new_context(user_agent=ua, locale="zh-CN")
                 pw_page = ctx.new_page()
                 transport.wait(self.start_url)  # 打开列表页、点下一页之前都等一下这个站点的限速
-                pw_page.goto(self.start_url, wait_until="networkidle", timeout=30000)
+                open_list_page(pw_page, self.start_url)
                 if self.wait_sel:
                     pw_page.wait_for_selector(self.wait_sel, timeout=30000)
 

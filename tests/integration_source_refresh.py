@@ -153,8 +153,7 @@ def test_source_health_gives_the_radar_its_keys_and_refuses_a_closed_source(targ
     source_refresh.refresh_once()
     health = source_refresh.source_health("who_don")
     assert set(health["collection"]) == {"state", "last_recorded_success_at", "last_recorded_failure_at", "scope",
-                                         "coverage", "source_total", "stored_current", "missing_from_store"}
-    assert health["collection"]["source_total"] is None  # WHO reports no total: nothing to compare
+                                         "coverage"}  # no per-source totals (M35-R7): the table is ops/coverage.py
     assert health["collection"]["state"] == "failed" and health["collection"]["last_recorded_failure_at"]
     [row] = health["watches"]
     assert row["watch_id"] == "synthetic-watch" and row["scope"] == "*" and row["state"] == "failed"

@@ -9,10 +9,13 @@
 先决条件：
   - 环境变量 FABRIC_DB 必须显式给（fabric 或 fabric_check，并且就是 DATAFABRIC_DATABASE_URL 指向的库），否则最后一行
     {"error": "FABRIC_DB_required"}、退出码 2，什么请求都不发（检查在导入业务模块、连库之前）。
+  - 清单（fetch/plates.json）里档位是 off（不采）的计划拒绝重采：最后一行 {"error": "off_tier_watch", "watch_ids": [...]}、
+    退出码 2，不连库、不发请求。指定的计划不受 DATAFABRIC_TIERS 限制（只有常驻调度看它）。
   - 开头先跑 ops/preflight.py 的自检（国内站点必须直连），有不符就退出（退出码 1），不发请求。
-每个计划结束打印一行 {"watch_id","state","segments","source_total","stored","error"}：state 是 idle、failed、blocked，
+每个计划结束打印一行 {"watch_id","state","segments","source_total","stored","http_status","error"}：state 是 idle、failed、blocked，
   或 stopped（--max-segments N：每个计划最多读 N 段就停）；stored 是该来源在库里当前版本（replaced_by is null）的条数；
-  error 带底层那次运行的错误码和原话。最后一行 {"ok", "results": [...]}。完整日志：/data/tmp/recollect-<YYYYMMDD>-<watch_id>.log。
+  http_status 是这次重采各段回执（fabric_runs.coverage.http_status）的状态码次数之和，如 {"200": 61, "error": 2}，
+  没有请求（如 disabled）是 {}；要核状态码只认它（G15）。error 带底层那次运行的错误码和原话。最后一行 {"ok", "results": [...]}。完整日志：/data/tmp/recollect-<YYYYMMDD>-<watch_id>.log。
 退出码：全部是 idle 或 stopped 为 0，否则 1。
 """
 
@@ -90,6 +93,27 @@ def run_error(source_id: str, since) -> str | None:
     return describe(row[0]) if row else None
 
 
+def http_status_total(source_id: str, since) -> dict:
+    """这次重采里这个来源各段运行的回执（coverage.http_status）加起来：每种状态码（连不上、超时是 "error"）一共几次。"""
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        rows = conn.execute(text("SELECT coverage->'http_status' FROM fabric_runs WHERE source_id = :s AND created_at >= :t "
+                                 "AND jsonb_typeof(coverage->'http_status') = 'object'"), {"s": source_id, "t": since}).all()
+    return add_status([row[0] for row in rows])
+
+
+def add_status(receipts) -> dict:
+    """各段回执里的 http_status 相加。"""
+    total: dict = {}
+    for receipt in receipts:
+        for code, count in receipt.items():
+            total[code] = total.get(code, 0) + count
+    return dict(sorted(total.items(), key=lambda pair: (pair[0] == "error", pair[0])))
+
+
 def describe(error) -> str | None:
     if not error:
         return None
@@ -155,7 +179,8 @@ def drive(watch: dict, max_segments: int) -> dict:
         error = error_text(ended, state, source_id, since)
         log.write(f"{datetime.now():%H:%M:%S} end state={ended} error={error}\n")
     return {"watch_id": plan.id, "state": ended, "segments": state.get("segments", 0),
-            "source_total": state.get("source_total"), "stored": stored_count(source_id), "error": error}
+            "source_total": state.get("source_total"), "stored": stored_count(source_id),
+            "http_status": http_status_total(source_id, since), "error": error}
 
 
 def finish(data, code: int) -> int:
@@ -179,6 +204,11 @@ def main(argv=None) -> int:
     unknown = [name for name in args.watch_ids if name not in by_id]
     if unknown:
         return finish({"error": "unknown_watch", "watch_ids": unknown}, 2)
+    from fetch import plates
+
+    off = [name for name in args.watch_ids if plates.tier_of(name) == "off"]  # 清单里是不采的：不连库、不发请求
+    if off:
+        return finish({"error": "off_tier_watch", "watch_ids": off}, 2)
     bad = [row for row in check_watches() if not row["ok"]]
     if bad:
         for row in bad:
@@ -195,7 +225,7 @@ def main(argv=None) -> int:
             result = drive(by_id[watch_id], args.max_segments)
         except Exception as exc:  # noqa: BLE001 -- 一个计划崩了也要出一行，后面的计划不跑
             result = {"watch_id": watch_id, "state": "failed", "segments": 0, "source_total": None, "stored": None,
-                      "error": f"{type(exc).__name__}: {exc}"}
+                      "http_status": {}, "error": f"{type(exc).__name__}: {exc}"}
         say(result)
         results.append(result)
     ok = len(results) == len(args.watch_ids) and all(r["state"] in ("idle", "stopped") for r in results)

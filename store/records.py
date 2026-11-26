@@ -213,9 +213,10 @@ def stored_unchanged(source_id, item) -> bool:
         return _same(conn, source_id, current, fingerprint(source_id, item.raw_content))
 
 
-def _publish(conn, run, prepared, now, coverage, *, error=None, available_at=None):
+def _publish(conn, run, prepared, now, coverage, *, error=None, available_at=None, entry=None):
     """把一次运行读到的原件存成版本（调用方的事务里），然后结束这次运行。prepared：[(原件, 投影)]。
     available_at：档案导入声明的公开可见时间（只给 public_history_reconstruction 模式用）。
+    entry：这次读取的入口，写进每个新版本的 payload.entry（档案导入没有入口）。
     一条记录（来源、是否演示、记录号）任何时刻只有一个现行版本（V056 的唯一索引兜底）：来源自己的版本优先；
     旧库迁入的版本遇到来源自己的现版，生来就不是现行版本（replaced_by 在写入时就指向那个现版）。"""
     source_id, is_demo = run["source_id"], run["is_demo"]
@@ -234,7 +235,7 @@ def _publish(conn, run, prepared, now, coverage, *, error=None, available_at=Non
         if native is None:
             _retire_current(conn, source_id, is_demo, item.source_record_id, version_id)
         _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at,
-                        replaced_by=native["version_id"] if native else None)
+                        replaced_by=native["version_id"] if native else None, entry=entry)
         version_ids.append(version_id)
         new_ids.append(version_id)
     _link_attachments(conn, run, prepared, version_ids)
@@ -299,14 +300,15 @@ def _retire_mirrors(conn, source_id, is_demo, prepared, version_ids):
              "pattern": "%/" + found.group(1) + ".html%", "tail": "%/" + found.group(1) + ".html"})
 
 
-def _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at, *, replaced_by=None):
+def _insert_version(conn, run, item, projected, version_id, fp, seq, now, available_at, *, replaced_by=None,
+                    entry=None):
     proof = AvailabilityProof(kind="declared_archive", available_at=available_at) if available_at else \
         AvailabilityProof(kind="unverified")
     payload = VersionRecord(
         source_id=run["source_id"], source_record_id=item.source_record_id, version_id=version_id,
         is_demo=run["is_demo"], raw_content=item.raw_content, raw_media_type=item.raw_media_type,
         raw_sha256=sha256(item.raw_content), first_seen_at=now, received_at=now, availability_proof=proof,
-        published_seq=seq, **projected,
+        published_seq=seq, entry=entry, **projected,
     )
     conn.execute(text("""
         INSERT INTO fabric_versions (version_id,source_id,is_demo,source_record_id,record_kind,first_seen_at,
@@ -448,6 +450,9 @@ def job_input(run_id, attempt) -> FetchRequest:
 REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "requests", "bytes", "source_total",
             "next_continuation", "attachment_coverage", "unread_items", "skipped_items", "window_coverage",
             "truncated_intervals", "backfill", "count_drift")
+# 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
+# http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）
+RECEIPT_COUNTS = ("rows_listed", "http_status")
 
 
 def finish_fetch(run_id, attempt, batch):
@@ -459,10 +464,11 @@ def finish_fetch(run_id, attempt, batch):
         prepared = [(item, project_record(run["source_id"], item)) for item in batch["records"]]
         coverage = {key: batch.get(key) for key in REPORTED[:6]}
         coverage.update({key: batch[key] for key in REPORTED[6:] if batch.get(key)})
+        coverage.update({key: batch[key] for key in RECEIPT_COUNTS if batch.get(key) is not None})
         for key in ("attachment_coverage", "unread_items", "skipped_items"):
             if key in coverage:
                 coverage[key] = coverage[key][:500]
-        _publish(conn, run, prepared, _now(conn), coverage, error=batch.get("error"))
+        _publish(conn, run, prepared, _now(conn), coverage, error=batch.get("error"), entry=batch.get("entry"))
         return _view(_run(conn, run_id))
 
 

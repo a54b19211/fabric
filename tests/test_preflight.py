@@ -59,7 +59,7 @@ def test_all_direct_fails_exactly_the_hosts_that_need_the_proxy(clean_env):
 
 
 def test_all_proxy_fails_exactly_the_domestic_hosts(clean_env):
-    """The terminal of 2026-11-25: a global proxy and only localhost direct. NMPA 6, CDE 11, ChiCTR 1, PhIRDA 4."""
+    """The terminal of 2026-11-25: a global proxy and only localhost direct. NMPA 6, CDE 11 (23 since M35 added 12), ChiCTR 1, PhIRDA 4."""
     clean_env.setenv("HTTP_PROXY", GLOBAL_PROXY)
     clean_env.setenv("HTTPS_PROXY", GLOBAL_PROXY)
     clean_env.setenv("NO_PROXY", "localhost,127.0.0.1")
@@ -68,7 +68,7 @@ def test_all_proxy_fails_exactly_the_domestic_hosts(clean_env):
     assert len(bad) >= 22
     assert {row["watch_id"] for row in bad} == {row["watch_id"] for row in rows if row["expect"] == "direct"}
     assert sum(row["watch_id"].startswith("nmpa-") for row in bad) == 6
-    assert sum(row["watch_id"].startswith("cde-") for row in bad) == 11
+    assert sum(row["watch_id"].startswith("cde-") for row in bad) == 23  # 11 + the 12 cde-xxgk-1-YYYY, cde-work, cde-other of M35-R2
     assert sum(row["watch_id"].startswith("phirda-") for row in bad) == 4
     assert "chictr-list" in {row["watch_id"] for row in bad}
 

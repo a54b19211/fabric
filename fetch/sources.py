@@ -77,12 +77,12 @@ def require_public_fetch_enabled():
 
 def read_public(request: FetchRequest) -> dict:
     """读一个来源：按来源目录（fetch/catalog.py）里写的读法调对应的读取函数。返回读到的原件、为什么停、续读位置，
-    以及这次经 fetch.transport 发出的请求数和字节数。DATAFABRIC_FETCH_ENABLED=false 时不出网。"""
+    以及这次经 fetch.transport 发出的请求数、字节数和各状态码的次数（http_status），和这次读取的入口（entry）。DATAFABRIC_FETCH_ENABLED=false 时不出网。"""
     from fetch.catalog import spec
 
     require_public_fetch_enabled()
     plugin = spec(request.source_id).plugin
-    transport.SENT.update(requests=0, bytes=0)
+    transport.reset_sent()
     if plugin == "public_api_reader":
         result = _read_public_api(request)
     elif plugin == "site_crawler":  # 浏览器等较重的库，用到时才加载
@@ -107,7 +107,16 @@ def read_public(request: FetchRequest) -> dict:
         result = read_local(request)
     else:
         raise FabricError("source_not_connected", "该来源在目录中尚未接通", 503)
-    return {**result, "requests": transport.SENT["requests"], "bytes": transport.SENT["bytes"]}
+    return {**result, "requests": transport.SENT["requests"], "bytes": transport.SENT["bytes"],
+            "http_status": dict(transport.SENT["status"]), "entry": read_entry(request)}
+
+
+def read_entry(request) -> str | None:
+    """这次读取的入口，store.records 写进每个新版本的 payload.entry：列表网页站点是列表入口网址，接口来源是查询词
+    （都是 request.query）。按网址重抓（by_url）、重下已存附件（stored_attachments）和按编号重采不是从入口读的：没有入口。"""
+    if request.source_record_ids or request.query in ("by_url", "stored_attachments"):
+        return None
+    return request.query
 
 
 PAGE_BYTES = 8 * 1024 * 1024  # 单个接口响应的大小上限（防内存）

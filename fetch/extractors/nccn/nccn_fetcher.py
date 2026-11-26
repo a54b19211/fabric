@@ -52,13 +52,17 @@ def _render(fetcher, url: str, ready_selector: str, proxy: str | None = None):
     for attempt in range(1, RENDER_TRIES + 1):
         transport.wait(url)
         try:
-            return fetcher.fetch(url, network_idle=False, disable_resources=True, wait_selector=ready_selector,
+            page = fetcher.fetch(url, network_idle=False, disable_resources=True, wait_selector=ready_selector,
                                  timeout=RENDER_TIMEOUT_MS, retries=1, extra_flags=transport.site_only(url, proxy),
                                  **options)
         except Exception:
+            transport.note_error()
             if attempt == RENDER_TRIES:
                 raise
             logger.warning(f"[NCCN] 渲染 {url} 第 {attempt} 次没成功，重来")
+        else:
+            transport.note_page(page)
+            return page
 
 
 def _extract_year(version: str) -> str:

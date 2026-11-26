@@ -25,12 +25,13 @@ class Quiet:
 def load_driver():
     source = Path(__file__).parents[1] / "fetch/pagination.py"
     tree = ast.parse(source.read_text())
-    nodes = [n for n in tree.body if isinstance(n, ast.ClassDef)
-             and n.name in {"BasePaginationDriver", "JsClickDriver"}]
+    nodes = [n for n in tree.body if (isinstance(n, ast.ClassDef) and n.name in {"BasePaginationDriver", "JsClickDriver"})
+             or (isinstance(n, ast.FunctionDef) and n.name == "open_list_page")]
     namespace = {
         "ABC": ABC, "abstractmethod": abstractmethod, "urlparse": urlparse,
         "urljoin": urljoin, "json": json, "concurrent": concurrent, "queue": queue, "threading": threading, "re": re,
-        "transport": SimpleNamespace(wait=lambda url: None, site_only=lambda url: []),
+        "transport": SimpleNamespace(wait=lambda url: None, site_only=lambda url: [], note_page=lambda page: None,
+                                     note_error=lambda: None),
         "SITE_PROFILES": {}, "DEFAULT_HEADERS": {"User-Agent": "synthetic"},
         "logger": Quiet(), "time": SimpleNamespace(sleep=lambda _delay: None),
         "make_uuid": lambda value: value,

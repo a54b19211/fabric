@@ -333,6 +333,15 @@ def collection_catalog():
     }
 
 
+@router.get("/collection/coverage", dependencies=[Depends(require_read)])
+def collection_coverage():
+    """按入口对账表（M35）：每个定时计划一行，站上多少、库里多少、差多少；不带官方现数（要现数用 ops/coverage.py --official）。"""
+    from fetch.coverage import table
+
+    rows, total = _call(table)
+    return {**total, "rows": rows}
+
+
 @router.get("/changes", dependencies=[Depends(require_read)])
 def changes(
     source_id: str,

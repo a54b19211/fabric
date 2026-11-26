@@ -10,6 +10,8 @@ CONFIG = {
         "https://www.cde.org.cn/zdyz/listpage/9cd8db3b7530c6fa0c86485e563f93c7",
     ],
     "max_pages": 100,
+    # 分页控件上的“共 N 条”（fetch.pagination 读它，写进回执的 source_total）
+    "total_selector": ".layui-laypage",
 
     # ── 列表页解析 ──
     # 列表是一张表，每行一份指导原则，标题就是详情页链接（/zdyz/domesticinfopage?zdyzIdCODE=…）；

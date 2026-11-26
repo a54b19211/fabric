@@ -156,8 +156,10 @@ def _fetch_detail(url: str) -> str:
                 extra_flags=transport.site_only(url),
             )
         except Exception as e:  # noqa: BLE001 -- 原因写进下面的错误
+            transport.note_error()
             why = type(e).__name__ + "：" + (str(e).splitlines() or [""])[0][:120]
             continue
+        transport.note_page(page)
         if not (page.status and 200 <= page.status < 300):
             why = f"HTTP {page.status}"
             continue
@@ -243,8 +245,10 @@ def iter_roche_web(api_cfg: dict) -> Iterator[dict]:
                     extra_flags=transport.site_only(target_url),
                 )
             except Exception as e:  # 读不到列表页是失败，不是“这一年读完了”：抛出去，运行记为失败（以前 break，被当作读到底）
+                transport.note_error()
                 logger.error(f"[Roche] 列表页抓取失败: {target_url} | {e}")
                 raise
+            transport.note_page(page)
 
             if not page.status or not (200 <= page.status < 300):
                 raise FabricError("source_read_failed",
