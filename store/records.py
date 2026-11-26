@@ -465,10 +465,10 @@ def job_input(run_id, attempt) -> FetchRequest:
 # 读取结果里原样记进运行 coverage 的部分（不是每个读取插件都有）
 REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "requests", "bytes", "source_total",
             "next_continuation", "attachment_coverage", "unread_items", "skipped_items", "window_coverage",
-            "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost", "bottom_reached")
+            "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost", "bottom_reached", "dup_ids")
 # 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
 # http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）
-RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests")
+RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests", "dup_rows")
 
 
 def finish_fetch(run_id, attempt, batch):
@@ -481,7 +481,7 @@ def finish_fetch(run_id, attempt, batch):
         coverage = {key: batch.get(key) for key in REPORTED[:6]}
         coverage.update({key: batch[key] for key in REPORTED[6:] if batch.get(key)})
         coverage.update({key: batch[key] for key in RECEIPT_COUNTS if batch.get(key) is not None})
-        for key in ("attachment_coverage", "unread_items", "skipped_items"):
+        for key in ("attachment_coverage", "unread_items", "skipped_items", "dup_ids"):
             if key in coverage:
                 coverage[key] = coverage[key][:500]
         _publish(conn, run, prepared, _now(conn), coverage, error=batch.get("error"), entry=batch.get("entry"))

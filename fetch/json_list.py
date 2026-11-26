@@ -17,6 +17,9 @@
       submit     查询按钮（默认 button.searchBtn）
       row        函数：一行 JSON → (身份, 标题, 日期, 正文字段 {中文名: 值})；身份为空的行不出记录
       extra      函数（可不给）：正文字段 → 规范化字段，进记录的 extra
+站上自己重复的行（身份相同、各栏完全相同，如受理品种里同一受理号列了两遍）并成一条：第二行起不出记录，回执记 dup_rows（条数）
+和 dup_ids（受理号，没有受理号的用身份），对账表按它平账（M38-R2）。身份相同但内容不同的不并、不计数，照出记录（存成同一条的新版本），
+对账时会留下差额。重复只在这一段读取里认（续读的前面几页是占位，不比）。
 入口网址可以带 “#…” 区分同一页面的不同页签，打开时去掉。
 """
 
@@ -47,6 +50,8 @@ class JsonListDriver(JsClickDriver):
         self.spec = profile["json_lists"][start_url]
         self.page_url = start_url.split("#", 1)[0]
         self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有；报 0 的空页签是 0，没报是 None）
+        self.seen: dict[str, dict] = {}  # 这一段读过的行：身份 → 正文字段，认站上自己重复的行
+        self.dup_rows, self.dup_ids = 0, []  # 站上自己重复、并掉的行数和它们的受理号（回执 dup_rows、dup_ids）
 
     def iter_table_data(self, resume_at: int = 0):
         yield from self._stream(lambda emit: self._crawl(emit, resume_at))
@@ -140,6 +145,13 @@ class JsonListDriver(JsClickDriver):
         if not key:  # 没有受理号、也没有站上的内部编号：认不出是哪一条，不出记录，留下日志
             logger.warning(f"[列表数据] {self.start_url} 有一行认不出身份，没出记录：{json.dumps(row, ensure_ascii=False)[:300]}")
             return None
+        if key in self.seen and self.seen[key] == fields:  # 站上自己重复的一行：各栏完全相同，并成一条
+            self.dup_rows += 1
+            self.dup_ids.append(fields.get("受理号") or key)
+            return None
+        if key in self.seen:
+            logger.warning(f"[列表数据] {self.start_url} 身份 {key} 有两行内容不同，没并：{json.dumps(row, ensure_ascii=False)[:300]}")
+        self.seen[key] = fields
         body = "\n".join(f"{k}：{v}" for k, v in fields.items() if v not in (None, ""))
         return {
             # 身份按页面地址（不带 “#页签”）：同一行从“拟公示”到“纳入名单”是同一条记录的新版本

@@ -850,6 +850,9 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "error": error,
         "source_total": getattr(reader.driver, "total", None),
         "rows_listed": reader.rows_listed,
+        # 列表数据直读：站上自己重复、并成一条的行（M38-R2）；别的读法没有这两项
+        **({"dup_rows": reader.driver.dup_rows, "dup_ids": reader.driver.dup_ids}
+           if hasattr(reader.driver, "dup_rows") else {}),
         **({"resume_anchor_lost": True} if reader.anchor_lost else {}),
         "count_drift": None,
         "next_continuation": next_continuation,

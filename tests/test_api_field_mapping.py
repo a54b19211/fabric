@@ -153,3 +153,24 @@ def test_enforcement_approval_number_extracted_from_openfda():
     spec = ENFORCEMENT_CFG["extra_fields"]["approval_number"]
     assert _extract_extra_value(RECORD_WITH_OPENFDA, spec) == "NDA020779"
     assert _extract_extra_value(RECORD_WITHOUT_OPENFDA, spec) == ""
+
+
+# ── M38-R4：召回补 country、state、city、product_type、event_id ───────────────────────────────
+
+
+def test_recall_country_state_city_product_type_and_event_id_come_out_of_the_original():
+    from fetch.api_fields import to_result
+
+    record = {**RECORD_WITH_OPENFDA, "country": "United States", "state": "NJ", "city": "Parsippany",
+              "product_type": "Drugs", "event_id": "65001"}
+    extra = to_result("fda_api_enforcement", ENFORCEMENT_CFG, record)[0]["extra"]
+    assert (extra["country"], extra["state"], extra["city"], extra["product_type"], extra["event_id"]) == (
+        "United States", "NJ", "Parsippany", "Drugs", "65001")
+
+
+def test_recall_country_keys_are_always_there_empty_when_the_original_has_none():
+    from fetch.api_fields import to_result
+
+    extra = to_result("fda_api_enforcement", ENFORCEMENT_CFG, RECORD_WITHOUT_OPENFDA)[0]["extra"]
+    for key in ("country", "state", "city", "product_type", "event_id"):
+        assert extra[key] == ""

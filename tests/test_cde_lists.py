@@ -80,3 +80,114 @@ def test_normalized_companies_class_and_misplaced_type():
     assert cde_lists.normalized({"注册分类": "4类"})["registration_class"] == "4"
     assert cde_lists.normalized({"药品类型": "", "申请类型": "生物制品"})["warnings"] == [
         "药品类型为空", "申请类型里写的是药品类型：生物制品"]
+
+
+# ── M38 行不丢、字段补齐 ────────────────────────────────────────────────────────────────
+
+
+def _driver(site="cde_gs", url="https://www.cde.org.cn/main/xxgk/listpage/da6efd086c099b7fc949121166f0130c"):
+    return JsonListDriver(site, SITE_PROFILES[site], url)
+
+
+def test_breakthrough_rows_of_one_accept_no_and_apply_date_each_make_a_record():
+    """百利 BL-B01D1（CXSL2101249）站上 8 行，申请日期相同：行内部编号让每一行各是一条记录。"""
+    base = {"acceptid": "CXSL2101249", "drgnamecn": "注射用BL-B01D1", "applyDate": "2024-08-09", "noticeType": 1,
+            "noticeDate": "2024-09-23", "acceptidCODE": "2c85"}
+    rows = [{**base, "bcaidCODE": f"a{n}", "bcnidCODE": f"n{n}"} for n in range(8)]
+    keys = [cde_lists.breakthrough_row(row)[0] for row in rows]
+    assert len(set(keys)) == 8 and keys[0] == "CXSL2101249|2024-08-09|n0"
+    driver = _driver()
+    assert len({driver._record(row)["uuid"] for row in rows}) == 8 and driver.dup_rows == 0
+
+
+def test_priority_rows_of_one_accept_no_and_apply_date_each_make_a_record():
+    base = {"acceptid": "CYHS1900190", "drgnamecn": "注射用盐酸苯达莫司汀", "applyDate": "2019-04-18", "noticeType": 2}
+    first = cde_lists.priority_row({**base, "pridCODE": "p1", "paidCODE": "a1"})
+    second = cde_lists.priority_row({**base, "pridCODE": "p2", "paidCODE": "a2"})
+    assert first[0] != second[0] and first[0] == "CYHS1900190|2019-04-18|p1"
+
+
+def test_notice_to_inclusion_with_the_same_row_code_is_one_identity():
+    """拟公示→纳入：行内部编号不变，身份不变（同一条记录的新版本）；公示日期、阶段变了不影响身份。"""
+    row = {"acceptid": "CXSL2200455", "drgnamecn": "注射用YL202", "applyDate": "2026-10-21",
+           "bcaidCODE": "91d8", "bcnidCODE": "5290", "acceptidCODE": "7a9f", "noticeDate": "2026-11-23"}
+    notice = cde_lists.breakthrough_row({**row, "noticeType": 0})
+    included = cde_lists.breakthrough_row({**row, "noticeType": 1, "noticeDate": "2026-12-01"})
+    assert notice[0] == included[0] == "CXSL2200455|2026-10-21|5290"
+    priority = {"acceptid": "无", "drgnamecn": "玛巴洛沙韦干混悬剂", "applyDate": "2026-09-03", "pridCODE": "a02a"}
+    assert cde_lists.priority_row({**priority, "noticeType": 1})[0] == \
+        cde_lists.priority_row({**priority, "noticeType": 2})[0] == "pridCODE:a02a|2026-09-03"
+    driver = _driver()
+    assert driver._record({**row, "noticeType": 0})["uuid"] == driver._record({**row, "noticeType": 1})["uuid"]
+
+
+def test_notice_stage_known_codes_map_to_the_page_words():
+    assert cde_lists.breakthrough_row({"acceptid": "CXSL1", "noticeType": 0})[3]["公示阶段"] == "拟纳入（公示中）"
+    assert cde_lists.breakthrough_row({"acceptid": "CXSL1", "noticeType": 1})[3]["公示阶段"] == "已纳入"
+    assert cde_lists.priority_row({"acceptid": "CYHS1", "noticeType": 1})[3]["公示阶段"] == "拟纳入（公示中）"
+    assert cde_lists.priority_row({"acceptid": "CYHS1", "noticeType": 2})[3]["公示阶段"] == "已纳入"
+
+
+def test_notice_stage_unseen_code_is_written_as_unknown_code_not_a_bare_number():
+    assert cde_lists.priority_row({"acceptid": "CYHS1", "noticeType": 9})[3]["公示阶段"] == "未知代码:9"
+    assert cde_lists.breakthrough_row({"acceptid": "CXSL1", "noticeType": 3})[3]["公示阶段"] == "未知代码:3"
+    assert cde_lists.priority_row({"acceptid": "CYHS1"})[3]["公示阶段"] == ""  # 没有代码不是“没见过的代码”
+
+
+def test_notice_stage_priority_code_3_goes_through_the_constant():
+    got = cde_lists.priority_row({"acceptid": "CYHS1900190", "noticeType": 3})[3]["公示阶段"]
+    assert got == cde_lists.PRIORITY_STAGE_3 == "终止程序"  # 页面脚本模板里 noticeType 3 显示的字
+    assert not got.isdigit() and not got.startswith("未知代码")
+    assert cde_lists.priority_row({"acceptid": "CYHS1", "noticeType": 0})[3]["公示阶段"] == "作废"  # 同一模板里 0 显示的字
+
+
+_ACCEPTANCE_URL = "https://www.cde.org.cn/main/xxgk/listpage/9f9c74c73e0f8f56a8bfbc646055026d"
+
+
+def test_dup_rows_two_identical_rows_make_one_record_and_are_counted():
+    """受理品种里同一受理号列了两遍、各栏完全相同（CXSS2600014）：并成一条，计数和受理号留在回执里。"""
+    row = {"companys": "某药业", "createdate": "2026-02-03", "acceptidCODE": "e514", "acceptid": "CXSS2600014",
+           "drgnamecn": "某片", "drugtype": "化药", "applytype": "新药", "ROW_ID": 1}
+    driver = _driver("cde_xxgk", _ACCEPTANCE_URL)
+    first, second = driver._record(row), driver._record({**row, "ROW_ID": 2})
+    assert first is not None and second is None
+    assert (driver.dup_rows, driver.dup_ids) == (1, ["CXSS2600014"])
+
+
+def test_dup_rows_same_accept_no_with_different_content_is_not_merged_or_counted():
+    row = {"companys": "某药业", "createdate": "2026-02-03", "acceptid": "CXSS2600014", "drgnamecn": "某片"}
+    driver = _driver("cde_xxgk", _ACCEPTANCE_URL)
+    assert driver._record(row) is not None and driver._record({**row, "companys": "另一家"}) is not None
+    assert (driver.dup_rows, driver.dup_ids) == (0, [])
+
+
+def test_dup_rows_go_into_the_read_result_and_the_receipt():
+    from types import SimpleNamespace
+
+    from fetch import site_crawler
+    from store import records
+
+    driver = _driver()
+    driver.dup_rows, driver.dup_ids = 2, ["CXSS2600014", "CXSS2600015"]
+    reader = SimpleNamespace(records=[], driver=driver, rows_listed=None, anchor_lost=False, coverage=[], unread=[],
+                             skipped=[], group=0)
+    got = site_crawler._site_read_result(None, reader, True, "upstream_exhausted", None, None)
+    assert got["dup_rows"] == 2 and got["dup_ids"] == ["CXSS2600014", "CXSS2600015"]
+    assert "dup_rows" in records.RECEIPT_COUNTS and "dup_ids" in records.REPORTED
+    reader.driver = None  # 别的读法没有这两项
+    assert "dup_rows" not in site_crawler._site_read_result(None, reader, True, "upstream_exhausted", None, None)
+
+
+def test_accept_year_from_the_accept_no_and_its_source_are_written():
+    row = {"acceptid": "CXHL2601182", "drgnamecn": "某胶囊", "companys": "某药业", "lcmsxkRegisterkind": "化学药品1类"}
+    _, _, date, fields = cde_lists.implied_license_row(row)
+    got = cde_lists.implied_license_extra(fields)
+    assert got["accept_year"] == 2026 and got["accept_year_from"] == "accept_no" and got["registration_class"] == "1"
+    assert cde_lists.implied_license_extra({"受理号": "CYHL1100005"})["accept_year"] == 2011
+    assert date == ""  # 名单不给日期，不拿受理年份当许可日期
+
+
+def test_accept_year_not_written_for_irregular_accept_no_or_a_year_out_of_range():
+    for accept in ("", "无", "CXHL26011", "XXXX2601182", "CXHL1001182", "CXHL9901182", "cxhl2601182"):
+        got = cde_lists.implied_license_extra({"受理号": accept})
+        assert "accept_year" not in got and "accept_year_from" not in got, accept

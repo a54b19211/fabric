@@ -35,7 +35,7 @@ def test_ct_preserves_design_denominators_results_and_missing_without_judging_su
     assert facts["status"] == "TERMINATED" and facts["why_stopped"] == "SYNTHETIC slow accrual"
     assert "clinical_failure" not in facts and "primary_completion_date" not in facts
     assert facts["results_outcome_measures"]["outcomeMeasures"][0]["denoms"][0]["counts"][0]["value"] == "0"
-    assert projected["parser_version"] == "datafabric.clinicaltrials.native.v0.2"
+    assert projected["parser_version"] == "datafabric.clinicaltrials.native.v0.3"
     for field, locator in projected["field_locators"].items():
         assert sources._pointer(data, locator["json_pointer"]) == facts[field]
 
@@ -204,3 +204,29 @@ def test_clinical_native_ids_do_not_send_literal_wildcard(monkeypatch, query):
                                      source_record_ids=["NCT00000001"], max_records=5))
     assert result["error"] is None and result["upstream_pagination_exhausted"]
     assert [item.source_record_id for item in result["records"]] == ["NCT00000001"]
+
+
+def _trial_with_mesh(module):
+    data = trial_raw()
+    if module is not None:
+        data["derivedSection"] = {"conditionBrowseModule": module}
+    item = ArchiveRecord(source_record_id="NCT01234567", record_kind="trial", raw_content=json.dumps(data))
+    return data, sources.project_record("clinicaltrials", item)
+
+
+def test_condition_mesh_and_ancestors_come_from_the_condition_browse_module():
+    module = {"meshes": [{"id": "D015470", "term": "Leukemia, Myeloid, Acute"}],
+              "ancestors": [{"id": "D007938", "term": "Leukemia"}, {"id": "D009369", "term": "Neoplasms"}],
+              "browseLeaves": [{"id": "M1", "name": "x"}]}
+    data, projected = _trial_with_mesh(module)
+    facts = projected["facts"]
+    assert facts["condition_mesh"] == [{"id": "D015470", "term": "Leukemia, Myeloid, Acute"}]
+    assert [m["id"] for m in facts["condition_mesh_ancestors"]] == ["D007938", "D009369"]
+    for field in ("condition_mesh", "condition_mesh_ancestors"):
+        assert sources._pointer(data, projected["field_locators"][field]["json_pointer"]) == facts[field]
+
+
+def test_condition_mesh_is_empty_lists_when_the_original_has_no_such_module():
+    for module in (None, {}):
+        _, projected = _trial_with_mesh(module)
+        assert projected["facts"]["condition_mesh"] == [] and projected["facts"]["condition_mesh_ancestors"] == []

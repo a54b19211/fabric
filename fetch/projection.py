@@ -98,6 +98,9 @@ TRIAL_PATHS = {
     "primary_outcomes": "/protocolSection/outcomesModule/primaryOutcomes",
     "secondary_outcomes": "/protocolSection/outcomesModule/secondaryOutcomes",
     "eligibility": "/protocolSection/eligibilityModule",
+    # M38-R5：疾病的 MeSH 词条和上位词条（[{id, term}]），原件里没有这个模块的在 _project_clinicaltrials 里补空列表
+    "condition_mesh": "/derivedSection/conditionBrowseModule/meshes",
+    "condition_mesh_ancestors": "/derivedSection/conditionBrowseModule/ancestors",
     "locations": "/protocolSection/contactsLocationsModule/locations",
     "has_results": "/hasResults",
     "results_first_posted": "/protocolSection/statusModule/resultsFirstPostDateStruct/date",
@@ -268,6 +271,8 @@ def _record(kind, title, clean_text, facts, locators, *, url=None, published=Non
 
 def _project_clinicaltrials(item, data) -> dict:
     facts, locators = _facts(data, TRIAL_PATHS)
+    for key in ("condition_mesh", "condition_mesh_ancestors"):  # 没有 conditionBrowseModule 的给空列表（不捏造定位）
+        facts.setdefault(key, [])
     for key in ("phase", "conditions"):
         if facts.get(key) is not None and (
             not isinstance(facts[key], list) or any(not isinstance(value, str) for value in facts[key])
@@ -289,7 +294,7 @@ def _project_clinicaltrials(item, data) -> dict:
         published=source_time(_pointer(data, status + "studyFirstPostDateStruct/date"), "registry_first_posted"),
         updated=source_time(_pointer(data, status + "lastUpdatePostDateStruct/date"), "registry_update_posted"),
         event_time=source_time(facts.get("start_date"), "registry_start_" + str(facts.get("start_date_type", "unknown"))),
-        parser_version="datafabric.clinicaltrials.native.v0.2",
+        parser_version="datafabric.clinicaltrials.native.v0.3",
     )
 
 

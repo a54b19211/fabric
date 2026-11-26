@@ -29,6 +29,7 @@ CONFIG = {
     "json_lists": {
         _ACCEPTANCE: _ACCEPTANCE_SPEC,
         **{f"{_ACCEPTANCE}#{year}": {**_ACCEPTANCE_SPEC, "selects": {0: year}} for year in _YEARS},
-        _IMPLIED: {"name": "临床试验默示许可", "api": "getCliniCalList", "extra": cde_lists.normalized, "row": cde_lists.implied_license_row},
+        _IMPLIED: {"name": "临床试验默示许可", "api": "getCliniCalList", "extra": cde_lists.implied_license_extra,
+                   "row": cde_lists.implied_license_row},
     },
 }

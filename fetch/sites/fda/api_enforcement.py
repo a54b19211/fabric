@@ -46,6 +46,12 @@ CONFIG = {
         "status": "status",
         "recalling_firm": "recalling_firm",
         "distribution_pattern": "distribution_pattern",
+        # M38-R4：按国家筛选（M23）要用的几项；原件里没有的是空串
+        "country": "country",
+        "state": "state",
+        "city": "city",
+        "product_type": "product_type",
+        "event_id": "event_id",
         # FDA 上市申请号（NDA/ANDA/BLA + 6 位），来自 openfda 子对象。
         # 补这一条是因为 fda 此前完全没有可校验的标识符字段，T3 标识符对齐
         # 在这两个站点上是 0 输入。有 openfda 的记录可直接过本地格式校验。
