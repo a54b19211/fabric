@@ -23,6 +23,7 @@ run_fetch_job 抓），只是一段接一段：每段最多 100 条（一次读�
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import time
@@ -114,6 +115,9 @@ def main():
         total["读不到"] += unread
         print(f"第 {leg} 段：{run.state}，新增 {new}，没变 {same}，读不到 {unread}，停止原因 {cover.get('stop_reason')}，"
               f"{time.monotonic() - started:.0f} 秒" + (f"；{message}" if message else ""), flush=True)
+        if isinstance(run.error, dict) and run.error.get("code") == "no_progress":  # 卡住（store.records._stuck）：立刻停下
+            print(json.dumps({"error": "no_progress", "leg": leg, "message": message}, ensure_ascii=False))
+            return 1
         stop, finished = why_stop(run, cover, message, continuation, new + same == 0)
         if stop is None:
             continuation = cover.get("next_continuation")

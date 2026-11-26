@@ -10,7 +10,7 @@ CONFIG = {
         "https://www.cde.org.cn/zdyz/listpage/9cd8db3b7530c6fa0c86485e563f93c7",
     ],
     "max_pages": 100,
-    "page_size": 10,  # 每页条数（官方(15)：655 条、66 页）；ops/read_leg.py 用它把“第几条”换算成第几页
+    "page_size": 10,  # 每页条数，核过（11-26 真站 655 条、66 页，官方(15)）；ops/read_leg.py 的 --at 用它换算成第几页，续读不靠它
     # 分页控件上的“共 N 条”（fetch.pagination 读它，写进回执的 source_total）
     "total_selector": ".layui-laypage",
 

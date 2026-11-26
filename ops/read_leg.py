@@ -46,24 +46,32 @@ def fail(code: str, message: str = "") -> int:
     return 2
 
 
-def start_continuation(source: str, query: str, at: int) -> dict | None:
-    """从第 at 条起的续读位置（新格式，见 fetch/site_crawler.py）：网页站点是第 at // page_size 页、页内第 at % page_size 条；
-    openFDA 接口是带 skip=at 的接口地址。at 是 0 时不用续读位置。换算不了抛 ValueError（说明原因）。"""
+class AtUnsupported(ValueError):
+    """来源的站点配置没有 page_size：--at 换算不了，不猜，改用 --page。"""
+
+
+def start_continuation(source: str, query: str, at: int | None = None, page: int | None = None) -> dict | None:
+    """从第 at 条（--at）或第 page 页（--page，从 1 数）起的续读位置（新格式，见 fetch/site_crawler.py）：网页站点 --page 是
+    第 page-1 页（从 0 数）的页首，不用 page_size；--at 是第 at // page_size 页、页内第 at % page_size 条，来源没有 page_size 就
+    抛 AtUnsupported。openFDA 接口是带 skip 的接口地址（--page P 的 skip 是 (P-1)×100）。什么都没给（或 --at 0）不用续读位置。"""
     from fetch.extractors.fda._openfda_base import OPENFDA_BASE, PAGE_SIZE, _page_url
     from fetch.site_profiles import SITE_PROFILES
 
-    if not at:
+    if page is None and not at:
         return None
     profile = SITE_PROFILES.get(source, {})
     if profile.get("api_resume") == "link":
+        at = at if page is None else (page - 1) * PAGE_SIZE
         if at > OPENFDA_SKIP_MAX:
             raise ValueError(f"openFDA 的 skip 上限是 {OPENFDA_SKIP_MAX}，--at 不能更大")
         api = profile["api"]
         params = {"limit": PAGE_SIZE, "sort": api["sort"], "skip": at, **({"search": api["search"]} if api.get("search") else {})}
         return {"i": at, "a": 0, "p": 0, "nx": _page_url(OPENFDA_BASE + api["endpoint"], params), "row": 0}
     size = profile.get("page_size")
+    if page is not None:  # 从第 page 页的页首读起：不用 page_size
+        return {"i": (page - 1) * (size or 0), "a": 0, "p": 0, "page": page - 1, "row": 0}
     if not size:
-        raise ValueError(f"来源 {source} 的站点配置没有 page_size（每页条数），不能用 --at 换算成第几页")
+        raise AtUnsupported(f"来源 {source} 的站点配置没有 page_size（每页条数），不能用 --at 换算成第几页；改用 --page <第几页>")
     return {"i": at, "a": 0, "p": 0, "page": at // size, "row": at % size}
 
 
@@ -81,8 +89,8 @@ def build_request(args):
         query = "by_url" if plugin == "site_crawler" else (args.query or sample_query(args.source)[0])
     else:
         query = args.query or sample_query(args.source)[0]
-    cursor = start_continuation(args.source, query, args.at) if not args.ids else None
-    continuation = FetchContinuation(cursor=json.dumps(cursor), read_count=args.at) if cursor else None
+    cursor = start_continuation(args.source, query, args.at, args.page) if not args.ids else None
+    continuation = FetchContinuation(cursor=json.dumps(cursor), read_count=cursor["i"]) if cursor else None
     return FetchRequest(source_id=args.source, query=query, max_records=args.records, deadline_seconds=LEG_SECONDS,
                         source_record_ids=args.ids or [], continuation=continuation)
 
@@ -96,11 +104,39 @@ def read_one_leg(request) -> dict:
     return {"state": done.state, "error": done.error, "coverage": done.coverage}
 
 
+def position(coverage: dict) -> list | None:
+    """这一段读完后停在哪：[第几页, 页内已读完几条]，页从 1 数（和 --page 一致）。页内已读完几条是锚在页内的序号（从 1 数）；
+    读完一页最后一条后停下，记的是这一页的 [页, 这一页的条数]，下一段从下一页的第 1 条起，所以各段严格靠后。
+    openFDA 按每页 100 条算；读到底了没有续读位置的是 None。"""
+    after = (coverage or {}).get("next_continuation")
+    if not after:
+        return None
+    cursor = json.loads(after["cursor"])
+    if "page" in cursor:
+        return [cursor["page"] + 1, cursor.get("row", 0)]
+    if "nx" in cursor:
+        from fetch.extractors.fda._openfda_base import PAGE_SIZE
+
+        return [cursor["i"] // PAGE_SIZE + 1, cursor["i"] % PAGE_SIZE]
+    return None
+
+
+def summary(results: list) -> dict:
+    """--legs 最后一行：读了几段、各段的请求数和列表请求数、各段读完后停在哪、新读到的合计；出错（如卡住 no_progress）带 error。"""
+    error = next((r["error"]["code"] for r in results if isinstance(r["error"], dict) and r["error"].get("code")), None)
+    covers = [r["coverage"] or {} for r in results]
+    return {"legs": len(results), "requests": [c.get("requests", 0) for c in covers],
+            "list_requests": [c.get("list_requests", 0) for c in covers], "positions": [position(c) for c in covers],
+            "adopted": sum(c.get("adopted_count", 0) for c in covers), **({"error": error} if error else {})}
+
+
 def parse(argv):
     parser = argparse.ArgumentParser(description="从列表第几条起读一段，写进隔离库（经 scripts/fabric.sh run，FABRIC_DB 必须显式给）")
     parser.add_argument("source", help="来源编号，如 cde_zdyz、nmpa、fda_api_enforcement")
     parser.add_argument("--query", help="读取入口：列表网页站点的列表入口网址")
-    parser.add_argument("--at", type=int, default=0, help="从列表的第几条起读（从 0 数）")
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument("--page", type=int, help="从列表第几页的页首读起（从 1 数，页面上显示的第几页）")
+    where.add_argument("--at", type=int, help="从列表的第几条起读（从 0 数；要站点配置里有 page_size，没有的来源改用 --page）")
     parser.add_argument("--records", type=int, default=3, help="每段最多读几条（1 到 100，默认 3）")
     parser.add_argument("--legs", type=int, help="连着读几段")
     parser.add_argument("--ids", nargs="+", help="按记录号读")
@@ -138,8 +174,9 @@ def main(argv=None) -> int:
         say(refusal)
         return 2
     args = parse(argv)
-    if args.at < 0 or not 1 <= args.records <= 100 or (args.legs is not None and args.legs < 1):
-        return fail("invalid_arguments", "--at 不能是负数，--records 要在 1 到 100 之间，--legs 至少 1")
+    if (args.at or 0) < 0 or (args.page is not None and args.page < 1) or not 1 <= args.records <= 100 or (
+            args.legs is not None and args.legs < 1):
+        return fail("invalid_arguments", "--at 不能是负数，--page 从 1 数，--records 要在 1 到 100 之间，--legs 至少 1")
     from fetch.catalog import FETCHABLE
 
     if args.source not in FETCHABLE:
@@ -151,14 +188,15 @@ def main(argv=None) -> int:
         return fail("preflight_failed")
     try:
         request = build_request(args)
+    except AtUnsupported as exc:
+        return fail("at_unsupported", str(exc))
     except ValueError as exc:
         return fail("invalid_arguments", str(exc))
 
     os.environ["DATAFABRIC_FETCH_ENABLED"] = "true"  # 只在本进程：服务的环境不动
     results = run_legs(request, args.legs or 1)
     if args.legs:
-        say({"legs": len(results), "requests": [(r["coverage"] or {}).get("requests", 0) for r in results],
-             "adopted": sum((r["coverage"] or {}).get("adopted_count", 0) for r in results)})
+        say(summary(results))
     return 0 if all(r["error"] is None for r in results) else 1
 
 

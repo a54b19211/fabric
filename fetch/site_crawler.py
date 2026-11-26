@@ -243,8 +243,14 @@ class _Reader:
         self.walk_page, self.walk_row = None, 0  # 列表遍历到哪一页、这一页走到第几条（页变了就从 0 重数）
         # 接口站点（openFDA）：正在读的那一页的接口地址和页内第几条；拉取函数把当前页地址写进 api_progress["url"]
         self.api_url, self.api_row, self.api_progress = None, 0, {}
-        self.resume = {"page": None, "row": 0, "pu": None, "nx": None}  # 续读位置里新格式的几项（老格式都是 None）
+        self.resume = {"page": None, "row": 0, "pu": None, "nx": None, "anchor": None}  # 续读位置里新格式的几项（老格式都是 None）
         self.started = False  # 这一段读到第一个条目了吗（还没读到，续读位置原样不动）
+        # 锚：最后读完的那一条的网址、它在列表第几页（从 0 数）、这一页已读完几条、这一页的网址（只有按“下一页”链接翻页的站点有）
+        self.anchor_url, self.anchor_page, self.anchor_row, self.anchor_pu = None, None, 0, None
+        self.anchor_lost = False  # 续读时记下的锚在记下的那一页和前一页都找不到（回执 resume_anchor_lost）
+        self.listed_any = False  # 列表上有没有出现过条目（一条都没有是 list_empty）
+        self.seen_base = 0  # 这一段交出的第一行在整个列表里的序号
+        self.articles, self.article_key = set(), self.profile.get("article_key")  # 一篇一条记录：这一段见过的文章编号
 
     def add(self, record, at=None):
         """一个版本占一个名额（at：填回先占的位置）。"""
@@ -520,7 +526,7 @@ def _cursor(request):
 def _cursor_extra(request) -> dict:
     """续读位置里新格式的几项：page（列表第几页，从 0 数）、row（页内第几条）、pu（这一页的网址，只有按“下一页”链接翻页的
     站点记）、nx（接口站点这一页的接口地址，只许 api.fda.gov）。老格式（只有 i、a、p）这几项都是 None。"""
-    extra = {"page": None, "row": 0, "pu": None, "nx": None}
+    extra = {"page": None, "row": 0, "pu": None, "nx": None, "anchor": None}
     if not request.continuation:
         return extra
     try:
@@ -531,7 +537,8 @@ def _cursor_extra(request) -> dict:
                 if extra[key] < 0:
                     raise ValueError(key)
         extra["page"] = extra["page"] if "page" in value else None
-        for key, ok in (("pu", lambda text: text.startswith("https://")), ("nx", lambda text: text.startswith(OPENFDA_PREFIX))):
+        for key, ok in (("pu", lambda text: text.startswith("https://")), ("nx", lambda text: text.startswith(OPENFDA_PREFIX)),
+                        ("anchor", lambda text: 0 < len(text) <= 2000)):
             if value.get(key) is not None:
                 if not (isinstance(value[key], str) and ok(value[key])):
                     raise ValueError(key)
@@ -620,15 +627,15 @@ def _one_record(reader, parsed, raw, attachments, by_group) -> bool:
     return False
 
 
-def _row_reason(reader, url, column, article_key, articles):
+def _row_reason(reader, url, column):
     """列表上的这一行不读的原因：别站的链接；栏目里不采的子栏（器械、化妆品、图解）；同一篇文章在列表里出现第二次
     （一篇一条记录）。要读返回 None。"""
-    key = article_key(url) if article_key else None
+    key = reader.article_key(url) if reader.article_key else None
     if not _on_site(reader.site, url):
         return "off_site_link"
     if column and not re.search(column, url):
         return "outside_column"
-    if key and _duplicate_article(reader.site, url, key, articles):
+    if key and _duplicate_article(reader.site, url, key, reader.articles):
         return "duplicate_article"
     return None
 
@@ -646,63 +653,120 @@ def _read_row(reader, url, attachments):
         reader.skip(ItemUnreadable(url, _why(exc)))
 
 
+def _page_rows(reader, driver, urls):
+    """翻页驱动交出的每个详情页网址，配上（它在列表第几页，页内第几条），都从 0 数；驱动不报页号的站点，整个列表算一页（页号 None）。"""
+    page, row = object(), 0
+    for url in urls:
+        reader.listed_any = True
+        now = getattr(driver, "page", None)
+        if now != page:
+            page, row = now, 0
+        yield now, row, url
+        row += 1
+
+
+def _driver_at(reader, request, page, pu=None):
+    """这个列表的翻页驱动，直接从第 page 页读起（不取它前面的页）；这种驱动做不到直接取那一页，就返回 None。"""
+    driver = reader.driver = make_driver(reader.site, reader.profile, request.query)
+    if page and not (hasattr(driver, "resume_at") and driver.resume_at(page, pu)):
+        return None
+    return driver
+
+
+def _rows_replayed(reader, request, start_i):
+    """老办法（老格式的续读位置，或翻页驱动做不到直接取那一页）：从第 1 页读起，前 start_i 个条目重放一遍、丢掉（记下它们的
+    文章编号，后面重复的文章要认得出）。交出（页，页内第几条，网址，是不是续读位置上那一条）。"""
+    driver = _driver_at(reader, request, 0)
+    reader.seen_base = start_i
+    with closing(driver.iter_detail_urls()) as urls:  # 读满不再要，浏览器就收工，不再翻下一页
+        for n, (page, row, url) in enumerate(_page_rows(reader, driver, urls)):
+            if n < start_i:
+                if reader.article_key and reader.article_key(url):
+                    reader.articles.add(reader.article_key(url))
+                continue
+            yield page, row, url, n == start_i
+
+
+def _rows_from_page_head(reader, request, extra, start_i):
+    """有页、没有锚的续读位置（M36 第一次交付写出的）：直接取记下的那一页，从页首读起；页内第几条只用来认出没读完附件的那一条。"""
+    driver = _driver_at(reader, request, extra["page"], extra["pu"])
+    if driver is None:
+        yield from _rows_replayed(reader, request, start_i)
+        return
+    reader.seen_base = max(start_i - extra["row"], 0)
+    with closing(driver.iter_detail_urls()) as urls:
+        for page, row, url in _page_rows(reader, driver, urls):
+            yield page, row, url, (page, row) == (extra["page"], extra["row"])
+
+
+def _rows_after_anchor(reader, request, extra, start_i):
+    """续读位置带锚（最后读完那一条的网址）：先取记下的那一页，在页内按网址找锚，找到了从它的下一条读起；这一页没有，退一页
+    （直接取前一页，不是从头翻）再找；还没有，才从记下的那一页的页首读，回执记 resume_anchor_lost。按网址认、不按行号：站上
+    发新条目旧条目往后挤、撤条目旧条目往前提，都不会漏掉没读过的条目。已读完的条目不重读，这不算跳过。"""
+    anchor, page = extra["anchor"], extra["page"]
+    for probe in ([page, page - 1] if page else [page]):
+        driver = _driver_at(reader, request, probe, extra["pu"] if probe == page else None)
+        if driver is None:
+            continue
+        with closing(driver.iter_detail_urls()) as urls:
+            rows = _page_rows(reader, driver, urls)
+            for found_page, row, url in rows:
+                if found_page != probe:
+                    break  # 这一页读完了，没有锚
+                if url == anchor:
+                    reader.seen_base = start_i
+                    reader.anchor_url, reader.anchor_page, reader.anchor_row = anchor, probe, row + 1
+                    reader.anchor_pu = getattr(driver, "page_url", None)
+                    first = True
+                    for item in rows:
+                        yield (*item, first)  # 第一条是锚的下一条：没读完的附件接着读
+                        first = False
+                    return
+    reader.anchor_lost = True
+    yield from _rows_from_page_head(reader, request, extra, start_i)
+
+
+def _rows(reader, request, start):
+    """列表上要读的各行：（页，页内第几条，网址，是不是续读位置上那一条）。按续读位置的格式选读法：带锚的找锚，有页没有锚的从页首读，
+    老格式的重放。reader.seen_base 是第一行在整个列表里的序号。"""
+    extra = reader.resume
+    if extra["page"] is None:
+        return _rows_replayed(reader, request, start[0])
+    if extra["anchor"]:
+        return _rows_after_anchor(reader, request, extra, start[0])
+    return _rows_from_page_head(reader, request, extra, start[0])
+
+
+def _row_done(reader, seen, page, row, url):
+    """列表上这一行读完了（读到的、读不到的、跳过的都算）：续读位置的锚记成它。"""
+    reader.position, reader.row = seen + 1, row + 1  # 下一页列表要在这之后才取，停在那里就从下一项接
+    reader.anchor_url, reader.anchor_page, reader.anchor_row, reader.anchor_pu = url, page, row + 1, reader.page_url
+    reader.rows_listed += 1
+
+
 def _read_detail_pages(request, reader, start):
-    """列表网页站点：父项是列表入口通向的各个详情页。续读位置有列表页位置（新格式）时，直接取记下的那一页、从页首读起，
-    不取前面的列表页；老格式的位置照老办法重放。"""
-    start_i, start_a, start_recorded = start[:3]
+    """列表网页站点：父项是列表入口通向的各个详情页。续读位置带锚时，直接取记下的那一页、在页里找到锚、从它的下一条读起，
+    不取前面的列表页（_rows_after_anchor）。"""
+    start_a, start_recorded = start[1:3]
     if request.query not in reader.profile.get("start_urls", []):
         raise FabricError("unknown_start_url", "列表入口不在该站点配置的 start_urls 里")
-    articles = set()
+    if reader.resume["pu"] and not _on_site(reader.site, reader.resume["pu"]):
+        raise FabricError("invalid_cursor", "续读位置无效")
     column = (reader.profile.get("list_filters") or {}).get(request.query)
-    article_key = reader.profile.get("article_key")
-    driver = reader.driver = make_driver(reader.site, reader.profile, request.query)
-    reader.rows_listed = 0
-    jump = _resume_page(reader, driver)
-    seen = (max(start_i - reader.resume["row"], 0) - 1) if jump else -1
-    with closing(driver.iter_detail_urls()) as urls:
-        for url in urls:  # 读满不再要，浏览器就收工，不再翻下一页
-            seen += 1
-            page_now, row_now = _walk(reader, driver)
-            if not jump and seen < start_i:  # 老格式：前面的列表页和条目重放一遍，丢掉
-                if article_key and article_key(url):
-                    articles.add(article_key(url))
-                continue
-            reason = _row_reason(reader, url, column, article_key, articles)
+    reader.rows_listed, seen = 0, None
+    with closing(_rows(reader, request, start)) as rows:
+        for page_now, row_now, url, first in rows:
+            seen = reader.seen_base if seen is None else seen + 1
+            reason = _row_reason(reader, url, column)
             reader.position, reader.list_page, reader.row, reader.started = seen, page_now, row_now, True
-            reader.page_url = getattr(driver, "page_url", None)
-            first = (page_now, row_now) == (reader.resume["page"], reader.resume["row"]) if jump else seen == start_i
+            reader.page_url = getattr(reader.driver, "page_url", None)
             if reason:
                 reader.skipped.append({"url": url, "reason": reason})
             else:
                 _read_row(reader, url, (start_a if first else 0, not (first and start_recorded)))
-            reader.position, reader.row = seen + 1, row_now + 1  # 这一项读完了：下一页列表要在这之后才取，停在那里就从下一项接
-            reader.rows_listed += 1
-    if seen < 0:
+            _row_done(reader, seen, page_now, row_now, url)
+    if not reader.listed_any:
         raise FabricError("list_empty", LIST_EMPTY)
-
-
-def _walk(reader, driver):
-    """列表遍历到了第几页、这一页的第几条（页变了就从 0 重数）。翻页驱动不报页号（page 是 None）的站点，只有老格式的位置。"""
-    page = getattr(driver, "page", None)
-    if page != reader.walk_page:
-        reader.walk_page, reader.walk_row = page, 0
-    row = reader.walk_row
-    reader.walk_row += 1
-    return page, row
-
-
-def _resume_page(reader, driver) -> bool:
-    """续读位置有列表页位置（新格式）、而且这个翻页驱动能直接取那一页：让它从那一页读起，返回 True。否则返回 False，按老办法
-    重放（老格式的位置，或驱动做不到）。pu（按“下一页”链接翻页的站点记的这一页的网址）必须是本站的。"""
-    extra = reader.resume
-    if extra["page"] is None or not hasattr(driver, "resume_at"):
-        return False
-    if extra["pu"] and not _on_site(reader.site, extra["pu"]):
-        raise FabricError("invalid_cursor", "续读位置无效")
-    if not driver.resume_at(extra["page"], extra["pu"]):
-        return False
-    reader.list_page, reader.row = extra["page"], extra["row"]
-    return True
 
 
 def _api_row(reader):
@@ -782,6 +846,7 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "error": error,
         "source_total": getattr(reader.driver, "total", None),
         "rows_listed": reader.rows_listed,
+        **({"resume_anchor_lost": True} if reader.anchor_lost else {}),
         "count_drift": None,
         "next_continuation": next_continuation,
         "attachment_coverage": reader.coverage,
@@ -795,6 +860,9 @@ def _page_position(reader) -> dict:
     或接口站点这一页的接口地址（nx，api_key 不记）和页内第几条。太长放不进续读位置的不记（下一段按老办法重放）。"""
     if not reader.started and (reader.resume["page"] is not None or reader.resume["nx"]):
         return {key: value for key, value in reader.resume.items() if value is not None}  # 这一段还没读到任何一条：位置原样
+    if reader.anchor_url and reader.anchor_page is not None:  # 读完过条目：位置是最后读完的那一条（锚）所在的页、这一页已读完几条
+        return {"page": reader.anchor_page, "row": reader.anchor_row, "anchor": reader.anchor_url,
+                **({"pu": reader.anchor_pu} if reader.anchor_pu else {})}
     if reader.api_url:
         url = re.sub(r"([?&])api_key=[^&]*&?", r"\1", reader.api_url).rstrip("?&")
         return {"nx": url, "row": reader.api_row} if len(url) <= 3000 else {}

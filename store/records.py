@@ -341,8 +341,24 @@ def _link_attachments(conn, run, prepared, version_ids):
 _LIMIT_STOPS = ("page_budget", "record_budget", "deadline")
 
 
+def _stuck(run, coverage, new_ids):
+    """卡住了：这一段读完，续读位置和读之前一样（没有前进），又一个新版本都没读到（没变的版本不算）。返回错误（code no_progress），
+    没卡住返回 None。fetch.source_refresh 里的 source_watch_no_progress 看的是同一件事（位置没有前进），那里只看位置。"""
+    request = run.get("request_payload") or {}
+    before = (request.get("continuation") or {}).get("cursor")
+    after = (coverage.get("next_continuation") or {}).get("cursor")
+    if run["kind"] != "fetch" or not before or before != after or new_ids:
+        return None
+    return {"code": "no_progress",
+            "message": f"这一段的条数额度是 {request.get('max_records')}，续读位置没有前进，也没读到新版本；"
+                       "把条数额度调大（ops/read_leg.py 的 --records，定时计划的 records）"}
+
+
 def _close_run(conn, run, version_ids, new_ids, coverage, error, now):
+    error = error or _stuck(run, coverage, new_ids)
     state = "partial" if error and version_ids else "failed" if error else "completed"
+    if error and error.get("code") == "no_progress":
+        state = "failed"  # 卡住的一段记失败，不管它读到了几个没变的版本
     if run["kind"] == "fetch" and not error and coverage.get("stop_reason") in _LIMIT_STOPS:
         state = "partial"
     coverage = {**coverage, "new_version_count": len(new_ids), "same_version_count": len(version_ids) - len(new_ids),
@@ -449,7 +465,7 @@ def job_input(run_id, attempt) -> FetchRequest:
 # 读取结果里原样记进运行 coverage 的部分（不是每个读取插件都有）
 REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "requests", "bytes", "source_total",
             "next_continuation", "attachment_coverage", "unread_items", "skipped_items", "window_coverage",
-            "truncated_intervals", "backfill", "count_drift")
+            "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost")
 # 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
 # http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）
 RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests")
