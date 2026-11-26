@@ -31,7 +31,8 @@ def load_driver():
         "ABC": ABC, "abstractmethod": abstractmethod, "urlparse": urlparse,
         "urljoin": urljoin, "json": json, "concurrent": concurrent, "queue": queue, "threading": threading, "re": re,
         "transport": SimpleNamespace(wait=lambda url: None, site_only=lambda url: [], note_page=lambda page: None,
-                                     note_error=lambda: None),
+                                     note_error=lambda: None, note_list=lambda: None,
+                                     note_status=lambda code: None),
         "SITE_PROFILES": {}, "DEFAULT_HEADERS": {"User-Agent": "synthetic"},
         "logger": Quiet(), "time": SimpleNamespace(sleep=lambda _delay: None),
         "make_uuid": lambda value: value,
@@ -69,6 +70,9 @@ class Page:
         self.browser_closes = 0
 
     def goto(self, *_args, **_kwargs):
+        pass
+
+    def on(self, *_args, **_kwargs):  # 列表数据响应的状态码记录（页面事件监听），这里不触发
         pass
 
     def title(self):

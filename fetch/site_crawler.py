@@ -54,6 +54,7 @@ from fetch.web_client import download_pdf, fetch_page
 from fetch.windows import GROUP_LIMIT
 from store.record_models import ArchiveRecord, FabricError, GroupStart, ItemUnreadable, make_uuid, source_time
 
+OPENFDA_PREFIX = "https://api.fda.gov/"  # 续读位置里的接口地址只许是这个站点的
 WEB_SCHEMA = "datafabric.web_capture.v1"
 RECORD_SCHEMA = "datafabric.site_record.v1"
 ATT_SCHEMA = "datafabric.attachment.v1"
@@ -237,6 +238,13 @@ class _Reader:
         self.driver = None  # 翻页驱动；它报的站上总行数（分页控件上的“共 N 条”、列表数据报的 total）写进读取结果（source_total）
         # 列表网页站点：这一段在列表上走过的条数（含被跳过的外链、非本栏、重复文章），写进读取结果（rows_listed）；其他读法是 None
         self.rows_listed = None
+        # 续读位置里的列表页位置：下一个没读完的条目在列表第几页（从 0 数）、页内第几条；翻页驱动不报页号的站点是 None（老格式）
+        self.list_page, self.row, self.page_url = None, 0, None
+        self.walk_page, self.walk_row = None, 0  # 列表遍历到哪一页、这一页走到第几条（页变了就从 0 重数）
+        # 接口站点（openFDA）：正在读的那一页的接口地址和页内第几条；拉取函数把当前页地址写进 api_progress["url"]
+        self.api_url, self.api_row, self.api_progress = None, 0, {}
+        self.resume = {"page": None, "row": 0, "pu": None, "nx": None}  # 续读位置里新格式的几项（老格式都是 None）
+        self.started = False  # 这一段读到第一个条目了吗（还没读到，续读位置原样不动）
 
     def add(self, record, at=None):
         """一个版本占一个名额（at：填回先占的位置）。"""
@@ -255,6 +263,11 @@ class _Reader:
         self.unread_in_a_row += 1
         if self.unread_in_a_row >= SITE_DOWN_AFTER:
             raise FabricError("site_down", f"连续 {SITE_DOWN_AFTER} 条读不出来，站点可能出了故障；最近一条 {unread.url}：{unread.reason}")
+
+    def gate(self, next_url):
+        """接口站点要去取下一页之前（拉取函数调）：下一页的地址记成续读位置；额度用完或到点就在这里停，不去发这个请求。"""
+        self.api_url, self.api_row = next_url, 0
+        self.budget.need_record()
 
     def attachment(self, link, parent_id, cookies, discovered, parent=None):
         """下载一个附件；返回父页面附件清单里的一项，成功时同时加一条附件版本。额度用完抛 transport.Stop。
@@ -472,6 +485,8 @@ def _site_results(reader, query, resume_at=0):
         api = {**profile.get("api", {}), "proxy": site_proxy(reader.site)}  # 拉取函数自己开浏览器时用它（nccn）
         # 续读时前 resume_at 条是重放、读取方会丢掉：拉取函数可以只给占位、不读详情页（roche）
         api["resume_at"] = 0 if profile.get("by_group") else resume_at  # 分组读取不重放
+        if profile.get("api_resume") == "link":  # 接口响应头 Link 给下一页的地址：续读直接取记下的那一页（fetch.extractors.fda）
+            api.update(resume_url=reader.resume.get("nx"), progress=reader.api_progress, gate=reader.gate)
         for raw in fetch(api, reader.group) if profile.get("by_group") else fetch(api):
             if isinstance(raw, ItemUnreadable | GroupStart):  # 读不到这一条、接着往下读了 / 新的一组：原样传下去
                 yield raw, None
@@ -502,6 +517,30 @@ def _cursor(request):
         raise FabricError("invalid_cursor", "续读位置无效") from None
 
 
+def _cursor_extra(request) -> dict:
+    """续读位置里新格式的几项：page（列表第几页，从 0 数）、row（页内第几条）、pu（这一页的网址，只有按“下一页”链接翻页的
+    站点记）、nx（接口站点这一页的接口地址，只许 api.fda.gov）。老格式（只有 i、a、p）这几项都是 None。"""
+    extra = {"page": None, "row": 0, "pu": None, "nx": None}
+    if not request.continuation:
+        return extra
+    try:
+        value = json.loads(request.continuation.cursor)
+        for key in ("page", "row"):
+            if key in value:
+                extra[key] = int(value[key])
+                if extra[key] < 0:
+                    raise ValueError(key)
+        extra["page"] = extra["page"] if "page" in value else None
+        for key, ok in (("pu", lambda text: text.startswith("https://")), ("nx", lambda text: text.startswith(OPENFDA_PREFIX))):
+            if value.get(key) is not None:
+                if not (isinstance(value[key], str) and ok(value[key])):
+                    raise ValueError(key)
+                extra[key] = value[key]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise FabricError("invalid_cursor", "续读位置无效") from None
+    return extra
+
+
 def _read_named(request, reader, start):
     """query=by_url / stored_attachments：父项就是请求里的记录号，按顺序读。"""
     start_i, start_a, start_recorded = start[:3]
@@ -527,83 +566,151 @@ def _read_named(request, reader, start):
 
 def _read_site_records(request, reader, start):
     """接口站点和表格页站点：父项是站点给出的各条结果，续读时从头重放。分组读取的站点（by_group）不重放：拉取函数从续读位置
-    所在的那一组读起，组内前 start_i 条上一段读过了，丢掉；这一组读到旧的了（或读够 GROUP_LIMIT 条）就丢掉它剩下的，到下一组。"""
+    所在的那一组读起，组内前 start_i 条上一段读过了，丢掉；这一组读到旧的了（或读够 GROUP_LIMIT 条）就丢掉它剩下的，到下一组。
+    接口站点（openFDA）的续读位置记着这一页的接口地址：直接取这一页，页首读起，不重放前面的页。"""
     start_i, start_a, start_recorded, group = start
     by_group = reader.profile.get("by_group")
     position, skipping, yielded = -1, False, False  # position：这一组（不分组的站点是整个结果）里第几条
+    nx, base = reader.resume.get("nx"), 0
+    if nx:
+        reader.api_url, reader.api_row = nx, 0  # 页内行数从页首数起
+        base, start_i = max(start_i - reader.resume["row"], 0), 0
     with closing(_site_results(reader, request.query, start_i)) as results:
         for parsed, raw in results:
             if isinstance(parsed, GroupStart):
                 reader.group, position, skipping = parsed.index, -1, False
-                reader.position = start_i if parsed.index == group else 0
-                reader.budget.known_run = 0  # “连续几条已存”按组数
-                reader.budget.check()  # 到点了就停在这一组的开头，续读从这一组读起
+                _group_begins(reader, parsed, group, start_i)
                 continue
             yielded, position = True, position + 1
+            page_row = _api_row(reader)
             if skipping or (reader.group == group and position < start_i):
+                reader.api_row += 1
                 continue  # 丢掉的：这一组已经够了；或前面的是重放：续读位置只往前走，重放途中停下也不倒退
-            reader.position = position
-            try:
-                if isinstance(parsed, ItemUnreadable):  # 读不到：不存版本，记下，接着读下一条
-                    reader.skip(parsed)
-                else:
-                    first = reader.group == group and position == start_i
-                    reader.site_record(parsed, raw, skip_attachments=start_a if first else 0,
-                                       record_page=not (first and start_recorded))
-            except transport.Stop as stop:
-                if not (by_group and stop.reason == transport.KNOWN):
-                    raise
-                skipping = True  # 这一组读到旧的了
+            reader.position, reader.started = base + position, True
+            first = (page_row == (nx, reader.resume["row"])) if nx else (reader.group == group and position == start_i)
+            skipping = _one_record(reader, parsed, raw, (start_a if first else 0, not (first and start_recorded)), by_group)
             # 拉取函数在循环来要下一条时才去读它：停在那里，就从那一条接着读
-            reader.position = position + 1
+            reader.position = base + position + 1
+            reader.api_row += 1
             skipping = skipping or bool(by_group and request.known_stop and position + 1 >= GROUP_LIMIT)
-    if not (yielded or start_i or group):
+    if not (yielded or start_i or group or nx):
         raise FabricError("list_empty", LIST_EMPTY)
 
 
+def _group_begins(reader, parsed, group, start_i):
+    """分组读取：新的一组开始了。"""
+    reader.position = start_i if parsed.index == group else 0
+    reader.budget.known_run = 0  # “连续几条已存”按组数
+    reader.budget.check()  # 到点了就停在这一组的开头，续读从这一组读起
+
+
+def _one_record(reader, parsed, raw, attachments, by_group) -> bool:
+    """存一条接口记录或表格行（读不到的记下来）。返回这一组是不是读到旧的了（分组读取才有）。
+    attachments：(前几个附件上一段读过了, 这一条的版本要不要占名额)。"""
+    skip_attachments, record_page = attachments
+    try:
+        if isinstance(parsed, ItemUnreadable):  # 读不到：不存版本，记下，接着读下一条
+            reader.skip(parsed)
+        else:
+            reader.site_record(parsed, raw, skip_attachments=skip_attachments, record_page=record_page)
+    except transport.Stop as stop:
+        if not (by_group and stop.reason == transport.KNOWN):
+            raise
+        return True  # 这一组读到旧的了
+    return False
+
+
+def _row_reason(reader, url, column, article_key, articles):
+    """列表上的这一行不读的原因：别站的链接；栏目里不采的子栏（器械、化妆品、图解）；同一篇文章在列表里出现第二次
+    （一篇一条记录）。要读返回 None。"""
+    key = article_key(url) if article_key else None
+    if not _on_site(reader.site, url):
+        return "off_site_link"
+    if column and not re.search(column, url):
+        return "outside_column"
+    if key and _duplicate_article(reader.site, url, key, articles):
+        return "duplicate_article"
+    return None
+
+
+def _read_row(reader, url, attachments):
+    """读列表上的一个详情页；读不出来的记下来（和接口站点的 ItemUnreadable 一样），接着读下一页。"""
+    skip_attachments, record_page = attachments
+    try:
+        reader.page(url, skip_attachments=skip_attachments, record_page=record_page)
+    except transport.Stop as stop:
+        if stop.reason == transport.KNOWN:  # 读到旧的了：这一行已经读完，算走过的
+            reader.rows_listed += 1
+        raise
+    except Exception as exc:  # noqa: BLE001 -- 这一页读不出来
+        reader.skip(ItemUnreadable(url, _why(exc)))
+
+
 def _read_detail_pages(request, reader, start):
-    """列表网页站点：父项是列表入口通向的各个详情页。"""
+    """列表网页站点：父项是列表入口通向的各个详情页。续读位置有列表页位置（新格式）时，直接取记下的那一页、从页首读起，
+    不取前面的列表页；老格式的位置照老办法重放。"""
     start_i, start_a, start_recorded = start[:3]
     if request.query not in reader.profile.get("start_urls", []):
         raise FabricError("unknown_start_url", "列表入口不在该站点配置的 start_urls 里")
-    seen, articles = -1, set()
+    articles = set()
     column = (reader.profile.get("list_filters") or {}).get(request.query)
     article_key = reader.profile.get("article_key")
     driver = reader.driver = make_driver(reader.site, reader.profile, request.query)
     reader.rows_listed = 0
+    jump = _resume_page(reader, driver)
+    seen = (max(start_i - reader.resume["row"], 0) - 1) if jump else -1
     with closing(driver.iter_detail_urls()) as urls:
         for url in urls:  # 读满不再要，浏览器就收工，不再翻下一页
             seen += 1
-            if seen < start_i:
+            page_now, row_now = _walk(reader, driver)
+            if not jump and seen < start_i:  # 老格式：前面的列表页和条目重放一遍，丢掉
                 if article_key and article_key(url):
                     articles.add(article_key(url))
                 continue
-            key = article_key(url) if article_key else None
-            reason = ("off_site_link" if not _on_site(reader.site, url)
-                      else "outside_column" if column and not re.search(column, url)
-                      else "duplicate_article" if key and _duplicate_article(reader.site, url, key, articles)
-                      else None)
-            reader.position = seen
-            first = seen == start_i
+            reason = _row_reason(reader, url, column, article_key, articles)
+            reader.position, reader.list_page, reader.row, reader.started = seen, page_now, row_now, True
+            reader.page_url = getattr(driver, "page_url", None)
+            first = (page_now, row_now) == (reader.resume["page"], reader.resume["row"]) if jump else seen == start_i
             if reason:
-                # 别站的链接；栏目里不采的子栏（器械、化妆品、图解）；同一篇文章在列表里出现第二次（一篇一条记录）
                 reader.skipped.append({"url": url, "reason": reason})
-                reader.position = seen + 1
-                reader.rows_listed += 1
-                continue
-            try:
-                reader.page(url, skip_attachments=start_a if first else 0,
-                            record_page=not (first and start_recorded))
-            except transport.Stop as stop:
-                if stop.reason == transport.KNOWN:  # 读到旧的了：这一行已经读完，算走过的
-                    reader.rows_listed += 1
-                raise
-            except Exception as exc:  # noqa: BLE001 -- 这一页读不出来：和接口站点的 ItemUnreadable 一样记下，接着读下一页
-                reader.skip(ItemUnreadable(url, _why(exc)))
-            reader.position = seen + 1  # 这一项读完了：下一页列表要在这之后才取，停在那里就从下一项接
+            else:
+                _read_row(reader, url, (start_a if first else 0, not (first and start_recorded)))
+            reader.position, reader.row = seen + 1, row_now + 1  # 这一项读完了：下一页列表要在这之后才取，停在那里就从下一项接
             reader.rows_listed += 1
     if seen < 0:
         raise FabricError("list_empty", LIST_EMPTY)
+
+
+def _walk(reader, driver):
+    """列表遍历到了第几页、这一页的第几条（页变了就从 0 重数）。翻页驱动不报页号（page 是 None）的站点，只有老格式的位置。"""
+    page = getattr(driver, "page", None)
+    if page != reader.walk_page:
+        reader.walk_page, reader.walk_row = page, 0
+    row = reader.walk_row
+    reader.walk_row += 1
+    return page, row
+
+
+def _resume_page(reader, driver) -> bool:
+    """续读位置有列表页位置（新格式）、而且这个翻页驱动能直接取那一页：让它从那一页读起，返回 True。否则返回 False，按老办法
+    重放（老格式的位置，或驱动做不到）。pu（按“下一页”链接翻页的站点记的这一页的网址）必须是本站的。"""
+    extra = reader.resume
+    if extra["page"] is None or not hasattr(driver, "resume_at"):
+        return False
+    if extra["pu"] and not _on_site(reader.site, extra["pu"]):
+        raise FabricError("invalid_cursor", "续读位置无效")
+    if not driver.resume_at(extra["page"], extra["pu"]):
+        return False
+    reader.list_page, reader.row = extra["page"], extra["row"]
+    return True
+
+
+def _api_row(reader):
+    """接口站点：这一条在哪一页（接口地址）、页内第几条。拉取函数换页时把新的一页写进 progress["url"]，页内行数从 0 重数。"""
+    url = reader.api_progress.get("url")
+    if url is not None and url != reader.api_url:
+        reader.api_url, reader.api_row = url, 0
+    return reader.api_url, reader.api_row
 
 
 def _why(exc) -> str:
@@ -630,6 +737,7 @@ def read_site(request) -> dict:
     start = (0, 0, False, 0)
     try:
         start = _cursor(request)
+        reader.resume = _cursor_extra(request)
         reader.position, reader.group = start[0], start[3]
         if request.query in {"by_url", "stored_attachments"}:
             _read_named(request, reader, start)
@@ -662,7 +770,8 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
     next_continuation = None
     if resume and error is None:
         next_continuation = {
-            "cursor": json.dumps({"i": resume[0], "a": resume[1], "p": int(resume[2]), **({"g": reader.group} if reader.group else {})}),
+            "cursor": json.dumps({"i": resume[0], "a": resume[1], "p": int(resume[2]), **({"g": reader.group} if reader.group else {}),
+                                  **_page_position(reader)}),
             "read_count": reader.group or resume[0],  # 读到第几组 / 第几条
         }
     return {
@@ -679,6 +788,19 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "unread_items": reader.unread,
         "skipped_items": reader.skipped,
     }
+
+
+def _page_position(reader) -> dict:
+    """续读位置里新格式的几项：列表第几页和页内第几条（page、row；按“下一页”链接翻页的站点还有这一页的网址 pu），
+    或接口站点这一页的接口地址（nx，api_key 不记）和页内第几条。太长放不进续读位置的不记（下一段按老办法重放）。"""
+    if not reader.started and (reader.resume["page"] is not None or reader.resume["nx"]):
+        return {key: value for key, value in reader.resume.items() if value is not None}  # 这一段还没读到任何一条：位置原样
+    if reader.api_url:
+        url = re.sub(r"([?&])api_key=[^&]*&?", r"\1", reader.api_url).rstrip("?&")
+        return {"nx": url, "row": reader.api_row} if len(url) <= 3000 else {}
+    if reader.list_page is None:
+        return {}
+    return {"page": reader.list_page, "row": reader.row, **({"pu": reader.page_url} if reader.page_url else {})}
 
 
 def _parsed_text(parsed):

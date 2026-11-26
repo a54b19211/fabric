@@ -23,7 +23,7 @@ import httpx
 from fetch import rate
 
 KNOWN = "reached_known"  # stop_reason：增量读取读到了已存且没变的原件
-SENT = {"requests": 0, "bytes": 0, "status": {}}
+SENT = {"requests": 0, "bytes": 0, "status": {}, "list_requests": 0}
 ERROR_KEY = "error"  # SENT["status"] 里连不上、超时、没拿到响应的计数键
 # retry_5xx 时也重发的状态码：网关/服务暂时不可用（Europe PMC 的慢检索偶尔回一个 190 字节的非 200 错误页，
 # 2026-11-19 一天 16 次，重发一般就好）。默认不重发 5xx：SEC 等来源的 5xx 原样交回
@@ -78,7 +78,12 @@ class Budget:
 
 def reset_sent():
     """一次读取开始前清零（状态码计数换成新的字典，不和上一次读取的结果共用）。"""
-    SENT.update(requests=0, bytes=0, status={})
+    SENT.update(requests=0, bytes=0, status={}, list_requests=0)
+
+
+def note_list():
+    """记一次列表或接口请求（翻页、跳页、openFDA 取一页；不含读正文和下附件）：回执的 list_requests。"""
+    SENT["list_requests"] += 1
 
 
 def note_status(code):

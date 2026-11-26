@@ -108,7 +108,8 @@ def read_public(request: FetchRequest) -> dict:
     else:
         raise FabricError("source_not_connected", "该来源在目录中尚未接通", 503)
     return {**result, "requests": transport.SENT["requests"], "bytes": transport.SENT["bytes"],
-            "http_status": dict(transport.SENT["status"]), "entry": read_entry(request)}
+            "http_status": dict(transport.SENT["status"]), "list_requests": transport.SENT["list_requests"],
+            "entry": read_entry(request)}
 
 
 def read_entry(request) -> str | None:

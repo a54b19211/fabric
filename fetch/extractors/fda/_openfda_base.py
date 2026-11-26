@@ -23,9 +23,15 @@ MAX_SKIP = 25000
 NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
+def _page_url(base_url, params) -> str:
+    """第一页的完整接口地址（续读位置记它；没有密钥，不带 api_key）。"""
+    return str(httpx.URL(base_url).copy_merge_params(params))
+
+
 def _get_page(url, endpoint, fetched, *, params=None, end_on_404=False):
     """读一页。HTTP 错误和网络异常都抛 FabricError（写明原因），运行记为失败；以前是记一行日志、当作读到底。
     end_on_404：skip 翻页时 openFDA 翻过最后一页回 404，这时返回 None 表示读完了。"""
+    transport.note_list()  # 接口请求（回执的 list_requests）
     try:
         resp = transport.get(url, params, timeout=30, cap=32 * 1024 * 1024)
         resp.raise_for_status()
@@ -48,6 +54,9 @@ def iter_openfda(api_cfg: dict) -> Iterator[dict]:
       - max_records: 最多拉取条数，0 = 全量
       - sort:       （可选）排序字段，如 "effective_time:asc"。
                     设置后走 search_after 深分页，绕过 25000 限制。
+      - resume_url:  （可选）续读：直接取这个接口地址（上一段记下的那一页），不重放前面的页
+      - progress:    （可选）字典；每取到一页，把这一页的接口地址写进 progress["url"]，读取方据此记续读位置
+      - gate:        （可选）函数；去取下一页之前先调一次 gate(下一页的地址)，额度用完它就抛 Stop，不发这个请求
     """
     sort = api_cfg.get("sort")
     if sort:
@@ -70,7 +79,8 @@ def _iter_search_after(api_cfg: dict) -> Iterator[dict]:
     if search:
         params["search"] = search
 
-    url = None  # None = 首次请求用 base_url+params
+    url = api_cfg.get("resume_url")  # None = 首次请求用 base_url+params
+    progress, gate = api_cfg.get("progress"), api_cfg.get("gate")
     fetched = 0
 
     while True:
@@ -78,6 +88,8 @@ def _iter_search_after(api_cfg: dict) -> Iterator[dict]:
             resp = _get_page(url, endpoint, fetched)
         else:
             resp = _get_page(base_url, endpoint, fetched, params=params)
+        if progress is not None:
+            progress["url"] = url or _page_url(base_url, params)
 
         data = resp.json()
         results = data.get("results", [])
@@ -102,6 +114,8 @@ def _iter_search_after(api_cfg: dict) -> Iterator[dict]:
         match = NEXT_LINK_RE.search(link_header)
         if match:
             url = match.group(1)
+            if gate:
+                gate(url)  # 额度已满就停在这里，续读位置是下一页的地址
         else:
             break
 

@@ -17,6 +17,7 @@ CONFIG = {
         "max_records": 0,
     },
     "api_fetcher": iter_openfda,
+    "api_resume": "link",  # 续读位置记接口响应头 Link 给的那一页的地址，续读直接取它（fetch.extractors.fda._openfda_base）
     "uid_field": "set_id",
     "field_map": {
         # 标题候选链：品牌名优先，再退通用名/物质名；openfda 子对象为空时退到 SPL 的产品清单

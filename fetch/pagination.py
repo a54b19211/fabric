@@ -57,6 +57,14 @@ class BasePaginationDriver(ABC):
         self.solve_cloudflare = self.site_cfg.get("solve_cloudflare", False)
         self.use_simple_fetch = self.site_cfg.get("use_simple_fetch", False)
         self.total = None  # 站上总条数：分页控件上的“共 N 条”（站点配置 total_selector）；读不到是 None
+        self.page = None  # 刚交出去的列表页是第几页（从 0 数），续读位置记它；不报页号的驱动是 None
+        self.page_url = None  # 同上，这一页的网址（只有按“下一页”链接翻页的驱动才记，续读靠它直接取这一页）
+        self._from_page, self._from_url = 0, None  # 续读：从第几页读起（resume_at 设）
+
+    def resume_at(self, page: int, page_url: str | None = None) -> bool:
+        """续读：直接从列表第 page 页（从 0 数）读起，不取它前面的列表页。能直接取这一页就返回 True；这种翻页驱动做不到
+        就返回 False，调用方照老办法从头重放。"""
+        return False
 
     def iter_detail_urls(self):
         """
@@ -128,6 +136,7 @@ class BasePaginationDriver(ABC):
 
     def _fetch(self, url: str):
         """在独立线程里调用 fetch_page，避免 asyncio 冲突。限速在 fetch_page 里等。"""
+        transport.note_list()  # 列表页请求（回执的 list_requests）
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             return executor.submit(
                 fetch_page,
@@ -154,6 +163,10 @@ class UrlPatternDriver(BasePaginationDriver):
       参数: param（参数名，默认 "page"），start（起始值，默认 0）
     """
 
+    def resume_at(self, page: int, page_url: str | None = None) -> bool:
+        self._from_page = page  # 翻页网址按规律生成，第 page 页的网址直接算得出
+        return True
+
     def _iter_list_pages(self):
         pagination = self.site_cfg.get("pagination", {})
         subtype = pagination.get("subtype", "path")
@@ -175,6 +188,8 @@ class UrlPatternDriver(BasePaginationDriver):
             ]
 
         for number, url in enumerate(urls):
+            if number < self._from_page:  # 续读：不取前面的列表页
+                continue
             logger.info(f"[列表页] {url}")
             try:
                 page_data = self._fetch(url)
@@ -184,6 +199,7 @@ class UrlPatternDriver(BasePaginationDriver):
                     logger.info(f"  第 {number + 1} 页 404：列表到头了")
                     return
                 raise
+            self.page = number
             yield page_data["page"]
 
 
@@ -197,16 +213,23 @@ class CssNextBtnDriver(BasePaginationDriver):
     参数来自 site_cfg["pagination"]: selector
     """
 
+    def resume_at(self, page: int, page_url: str | None = None) -> bool:
+        if page and not page_url:  # 下一页的网址要翻到才知道：没记下这一页的网址就做不到直接取
+            return False
+        self._from_page, self._from_url = page, page_url
+        return True
+
     def _iter_list_pages(self):
         pagination = self.site_cfg.get("pagination", {})
         next_selector = pagination.get("selector", "")
-        current_url = self.start_url
-        page_count = 0
+        current_url = self._from_url or self.start_url
+        page_count = self._from_page
 
         while current_url and page_count < self.max_pages:
             logger.info(f"[列表页 {page_count + 1}] {current_url}")
             page_data = self._fetch(current_url)
             page = page_data["page"]
+            self.page, self.page_url = page_count, current_url
             yield page
 
             next_btns = page.css(next_selector) if next_selector else []
@@ -230,6 +253,10 @@ class JsClickDriver(BasePaginationDriver):
 
     def _iter_list_pages(self):
         raise NotImplementedError
+
+    def resume_at(self, page: int, page_url: str | None = None) -> bool:
+        self._from_page = page  # 打开栏目页后用分页控件的“到第 N 页”直接跳过去（_jump_to），不从第 1 页点
+        return True
 
     def iter_detail_urls(self):
         """逐页产出详情页链接：翻到哪一页，就先交那一页的链接。"""
@@ -272,6 +299,84 @@ class JsClickDriver(BasePaginationDriver):
             go.put(False)
             worker.join()
 
+    def _open(self, pw_page) -> None:
+        """打开栏目页：先挂上列表数据响应的状态码记录，再打开（记一次列表请求和它的状态码；CDE 先回的 202 挑战页记成 202）。"""
+        self._watch_responses(pw_page)
+        transport.note_list()
+        open_list_page(pw_page, self.start_url)
+
+    @staticmethod
+    def _watch_responses(pw_page) -> None:
+        """页面翻页、跳页后收到的列表数据（xhr / fetch 响应）都记状态码；图片、脚本、样式等静态资源不记。"""
+        def seen(response):
+            if response.request.resource_type in ("xhr", "fetch"):
+                transport.note_status(response.status)
+
+        pw_page.on("response", seen)
+
+    def _turn(self, next_btn) -> None:
+        """点“下一页”：先等限速、记一次列表请求。"""
+        transport.wait(self.start_url)
+        transport.note_list()
+        next_btn.click()
+
+    @staticmethod
+    def _wait_new_list(pw_page, link_selector: str, old_first: str) -> None:
+        """翻页或跳页以后，等列表换成新的一页（第一条链接和翻页前不同）；等不到就是没翻成，不能当作读到了新的一页。"""
+        if not old_first:
+            pw_page.wait_for_timeout(3000)
+            return
+        safe_selector = link_selector.replace("'", "\\'")
+        safe_old = old_first.replace("'", "\\'")
+        try:
+            pw_page.wait_for_function(
+                f"""() => {{
+                    const els = document.querySelectorAll('{safe_selector}');
+                    return els.length > 0 && els[0].getAttribute('href') !== '{safe_old}';
+                }}""",
+                timeout=10000,
+            )
+        except Exception as exc:
+            raise RuntimeError("JS翻页未确认新列表，停止本轮采集") from exc
+
+    def _jump_to(self, pw_page, link_selector: str, target: int) -> int:
+        """续读：用分页控件的“到第 N 页”直接跳到列表第 target 页（从 0 数），不从第 1 页点过去；返回现在在第几页（从 0 数）。
+        控件上没有“到第 N 页”的输入框（没找到分页控件）才一页页点过去，那是老办法，多发 target 次请求。"""
+        def first_link():
+            links = pw_page.query_selector_all(link_selector)
+            return links[0].get_attribute("href") if links else ""
+
+        old = first_link()
+        transport.wait(self.start_url)
+        transport.note_list()
+        try:
+            self._jump(pw_page, target + 1)
+        except RuntimeError:
+            logger.warning(f"[列表页] 没有“到第 N 页”的控件，从第 1 页点到第 {target + 1} 页")
+            for _ in range(target):
+                old = first_link()
+                next_btn = pw_page.query_selector(self.site_cfg.get("pagination", {}).get("next_btn_selector", ""))
+                if not next_btn:
+                    raise RuntimeError("续读时点不到下一页") from None
+                self._turn(next_btn)
+                self._wait_new_list(pw_page, link_selector, old)
+            return target
+        self._wait_new_list(pw_page, link_selector, old)
+        return target
+
+    @staticmethod
+    def _pager(page, selector):
+        """当前显示的那个分页控件里的元素（页面上每个页签各有一个分页控件，隐藏的不算）。"""
+        for el in page.query_selector_all(".layui-laypage " + selector if not selector.startswith(".layui-laypage ")
+                                          else selector):
+            if el.is_visible():
+                return el
+        raise RuntimeError(f"没找到分页控件：{selector}")
+
+    def _jump(self, page, number: int):
+        self._pager(page, ".layui-laypage-skip input").fill(str(number))
+        self._pager(page, ".layui-laypage-btn").click()
+
     def _playwright_crawl(self, emit) -> None:
         """在独立线程里运行 Playwright，每翻到一页就 emit(这一页的详情页链接)。"""
         from playwright.sync_api import sync_playwright
@@ -293,12 +398,12 @@ class JsClickDriver(BasePaginationDriver):
                 ctx = browser.new_context(user_agent=ua, locale="zh-CN")
                 pw_page = ctx.new_page()
                 transport.wait(self.start_url)  # 打开列表页、点下一页之前都等一下这个站点的限速
-                open_list_page(pw_page, self.start_url)
+                self._open(pw_page)
                 if self.wait_sel:
                     pw_page.wait_for_selector(self.wait_sel, timeout=15000)
                 self.total = self._read_total(pw_page)
 
-                page_count = 0
+                page_count = self._jump_to(pw_page, item_link_selector, self._from_page) if self._from_page else 0
                 while page_count < self.max_pages:
                     logger.info(f"[列表页 {page_count + 1}] 当前URL: {pw_page.url}")
 
@@ -312,6 +417,7 @@ class JsClickDriver(BasePaginationDriver):
                     logger.info(f"  提取到 {len(page_urls)} 条详情页链接")
                     if not page_urls:  # 这一页一条都没有：列表到头了（或页面改版），不再翻
                         break
+                    self.page = page_count
                     if not emit(page_urls):  # 调用方读满了，不再翻
                         break
 
@@ -325,8 +431,7 @@ class JsClickDriver(BasePaginationDriver):
 
                     first_links = pw_page.query_selector_all(item_link_selector)
                     old_first = first_links[0].get_attribute("href") if first_links else ""
-                    transport.wait(self.start_url)
-                    next_btn.click()
+                    self._turn(next_btn)
 
                     if old_first:
                         safe_selector = item_link_selector.replace("'", "\\'")
@@ -354,8 +459,8 @@ class JsClickDriver(BasePaginationDriver):
                     browser.close()
 
     def _read_total(self, pw_page):
-        """分页控件上的“共 N 条”（站点配置 total_selector 指的元素，如 layui 的 .layui-laypage）→ 站上总条数。没配、
-        控件没出来、没有“共 N 条”都是 None。只读页面，不点、不翻。"""
+        """分页控件上的“共 N 条”（站点配置 total_selector 指的元素，如 layui 的 .layui-laypage）→ 站上总条数。先看控件里
+        放总数的 .layui-laypage-count 元素，没有它再看整个控件的文字。没配、控件没出来、没有“共 N 条”都是 None。只读页面，不点、不翻。"""
         selector = self.site_cfg.get("total_selector")
         if not selector:
             return None
@@ -363,10 +468,11 @@ class JsClickDriver(BasePaginationDriver):
             pw_page.wait_for_selector(selector, state="visible", timeout=5000)
         except Exception:  # noqa: BLE001 -- 没有分页控件：不知道总数，读取照常
             return None
-        for el in pw_page.query_selector_all(selector):
-            found = re.search(r"共\s*(\d+)\s*条", el.inner_text() or "") if el.is_visible() else None
-            if found:
-                return int(found.group(1))
+        for where in (".layui-laypage-count", selector):
+            for el in pw_page.query_selector_all(where):
+                found = re.search(r"共\s*([\d,]+)\s*条", el.inner_text() or "") if el.is_visible() else None
+                if found:
+                    return int(found.group(1).replace(",", ""))
         return None
 
     # ── 表格直提模式 ────────────────────────────────────────────────
@@ -389,7 +495,7 @@ class JsClickDriver(BasePaginationDriver):
                 ctx = browser.new_context(user_agent=ua, locale="zh-CN")
                 pw_page = ctx.new_page()
                 transport.wait(self.start_url)  # 打开列表页、点下一页之前都等一下这个站点的限速
-                open_list_page(pw_page, self.start_url)
+                self._open(pw_page)
                 if self.wait_sel:
                     pw_page.wait_for_selector(self.wait_sel, timeout=30000)
 
@@ -417,8 +523,7 @@ class JsClickDriver(BasePaginationDriver):
                     # 翻页等待：记录第一条数据行文本，点击后等待变化
                     first_row = pw_page.query_selector("table:not(.detail_table) tbody tr:first-child")
                     old_text = first_row.inner_text() if first_row else ""
-                    transport.wait(self.start_url)
-                    next_btn.click()
+                    self._turn(next_btn)
 
                     if old_text:
                         try:

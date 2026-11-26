@@ -16,6 +16,7 @@ CONFIG = {
         "max_records": 0,
     },
     "api_fetcher": iter_openfda,
+    "api_resume": "link",  # 续读位置记接口响应头 Link 给的那一页的地址，续读直接取它（fetch.extractors.fda._openfda_base）
     "uid_field": "recall_number",
     "field_map": {
         "title":        "product_description",

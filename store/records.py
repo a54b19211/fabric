@@ -452,7 +452,7 @@ REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "request
             "truncated_intervals", "backfill", "count_drift")
 # 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
 # http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）
-RECEIPT_COUNTS = ("rows_listed", "http_status")
+RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests")
 
 
 def finish_fetch(run_id, attempt, batch):

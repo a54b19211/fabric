@@ -64,6 +64,7 @@ class JsonListDriver(JsClickDriver):
             try:
                 page = browser.new_context(user_agent=DEFAULT_HEADERS["User-Agent"], locale="zh-CN").new_page()
                 transport.wait(self.page_url)
+                transport.note_list()
                 with page.expect_response(lambda r: api in r.url, timeout=30000 + _WAIT_MS):
                     open_list_page(page, self.page_url)
                 if self.spec.get("tab"):
@@ -110,6 +111,7 @@ class JsonListDriver(JsClickDriver):
     def _act(page, api, action) -> dict:
         """点一下页面控件，等页面要回的那份列表数据（{records, total, pages, current}）。"""
         transport.wait(page.url)
+        transport.note_list()
         try:
             with page.expect_response(lambda r: api in r.url, timeout=_WAIT_MS) as info:
                 action()
@@ -121,19 +123,6 @@ class JsonListDriver(JsClickDriver):
         if body.get("code") != 200 or not isinstance(body.get("data"), dict):
             raise RuntimeError(f"列表数据不是预期的格式：code={body.get('code')}")
         return body["data"]
-
-    @staticmethod
-    def _pager(page, selector):
-        """当前显示的那个分页控件里的元素（页面上每个页签各有一个分页控件，隐藏的不算）。"""
-        for el in page.query_selector_all(".layui-laypage " + selector if not selector.startswith(".layui-laypage ")
-                                          else selector):
-            if el.is_visible():
-                return el
-        raise RuntimeError(f"没找到分页控件：{selector}")
-
-    def _jump(self, page, number: int):
-        self._pager(page, ".layui-laypage-skip input").fill(str(number))
-        self._pager(page, ".layui-laypage-btn").click()
 
     @staticmethod
     def _choose(page, index: int, value: str):
