@@ -5,6 +5,8 @@
   - by_watch()：{watch_id: 一项}
   - tier_of(watch_id)：某个计划的档位（清单里没有它是 None）
   - enabled_tiers()：调度要读的档位，环境变量 DATAFABRIC_TIERS（逗号分隔，默认 must）
+  - is_scheduled(item, tiers)：这一项会不会被调度：档位在 tiers 里，或清单里单独写了 "open": true；off 档任何时候都不读
+  - open_watches()：清单里单独打开（"open": true）的入口名单（off 档的不算）
   - lint()：清单和 fetch/catalog.py · WATCHES 一一对应吗（ops/coverage.py --lint）
 """
 
@@ -44,8 +46,21 @@ def enabled_tiers() -> set[str]:
     return names
 
 
+def is_scheduled(item: dict, tiers: set[str]) -> bool:
+    """调度读不读这一项（M35-R8）：off 档任何时候都不读，写了 open 也不读；其余档在 tiers 里，或清单里单独写了 "open": true。"""
+    if item["tier"] == "off":
+        return False
+    return item["tier"] in tiers or item.get("open") is True
+
+
+def open_watches() -> list[str]:
+    """清单里单独打开的入口（"open": true，off 档的不算），按名字排。初始清单里一个都没有。"""
+    return sorted(item["watch_id"] for item in load()["plates"] if item.get("open") is True and item["tier"] != "off")
+
+
 def lint() -> dict:
-    """清单和计划对不对得上：{"watches", "in_plates", "missing", "extra", "tiers"}。
+    """清单和计划对不对得上：{"watches", "in_plates", "missing", "extra", "tiers", "open", "scheduled"}。
+    open 是清单里单独打开的入口名单；scheduled 是按当前环境（DATAFABRIC_TIERS 加 open）会被调度的计划数。
     missing 是计划里有、清单里没有的；extra 是清单里有、计划里没有的；条数对不上（如清单里重复写了一项）也算对不上。"""
     from fetch.catalog import WATCHES
 
@@ -57,4 +72,6 @@ def lint() -> dict:
         "missing": sorted(set(watch_ids) - set(listed)),
         "extra": sorted(set(listed) - set(watch_ids)),
         "tiers": dict(Counter(item["tier"] for item in load()["plates"])),
+        "open": open_watches(),
+        "scheduled": sum(is_scheduled(by_watch()[watch_id], enabled_tiers()) for watch_id in watch_ids if watch_id in by_watch()),
     }

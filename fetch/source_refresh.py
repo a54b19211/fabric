@@ -85,7 +85,7 @@ def catalog_watches():
 
 def scheduled_watches():
     """调度这一轮要走的计划。DATAFABRIC_WATCHES 给了就全用它的（ops/recollect.py、测试）；没给就是来源目录里的计划，
-    只留 DATAFABRIC_TIERS（逗号分隔，默认 must）里那些档的（档位见 fetch/plates.json，清单里没有的计划不调度）。"""
+    只留 DATAFABRIC_TIERS（逗号分隔，默认 must）里那些档的，加上清单里单独写了 \"open\": true 的入口；off 档任何时候都不读（档位见 fetch/plates.json，清单里没有的计划不调度）。"""
     configured = watches()
     if os.environ.get("DATAFABRIC_WATCHES") is not None:
         return configured
@@ -93,7 +93,7 @@ def scheduled_watches():
         tiers, listed = plates.enabled_tiers(), plates.by_watch()
     except ValueError:
         raise FabricError("source_watch_configuration", "DATAFABRIC_TIERS 配置无效") from None
-    return [watch for watch in configured if listed.get(watch.id, {}).get("tier") in tiers]
+    return [watch for watch in configured if watch.id in listed and plates.is_scheduled(listed[watch.id], tiers)]
 
 
 def _key(watch):

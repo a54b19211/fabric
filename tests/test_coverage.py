@@ -54,7 +54,7 @@ def test_the_twelve_new_cde_watches_read_the_year_entries_and_the_two_lists():
 
 def test_every_plate_has_a_valid_shape_and_off_ones_carry_no_numbers():
     for item in plates.load()["plates"]:
-        assert set(item) == {"watch_id", "tier", "plate", "since", "total_from", "tolerance"}
+        assert set(item) - {"open"} == {"watch_id", "tier", "plate", "since", "total_from", "tolerance"}
         assert item["tier"] in plates.TIERS and item["plate"]
         if item["tier"] == "off":
             assert item["since"] is item["total_from"] is item["tolerance"] is None
@@ -62,7 +62,7 @@ def test_every_plate_has_a_valid_shape_and_off_ones_carry_no_numbers():
             assert item["total_from"] in plates.TOTAL_FROM and item["tolerance"] is not None
     by_id = plates.by_watch()
     assert by_id["cde-xxgk-1"]["since"] == "2026-01-01" and by_id["cde-xxgk-1-2016"]["since"] == "2016-01-01"
-    assert by_id["fda-crl"]["total_from"] == "api" and by_id["ct-drug-trials"]["tolerance"] == 0.005
+    assert by_id["fda-crl"]["total_from"] == "site" and by_id["ct-drug-trials"]["tolerance"] == 0.005
     assert by_id["nmpa-ggtg"]["total_from"] == "pages" and by_id["cde-zdyz"]["tolerance"] == 5
 
 
@@ -251,7 +251,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
 def test_official_asks_only_the_api_entries_once_each(fake_table):
     rows, _ = coverage.table(official=True)
     assert sorted(fake_table) == sorted(i["watch_id"] for i in plates.load()["plates"] if i["total_from"] == "api")
-    assert {r["watch_id"]: r["site_total"] for r in rows}["fda-crl"] == 1
+    assert sorted(fake_table) == ["ct-drug-trials", "fda-enforcement"]  # fda-crl 站上报总数，不再现调官方
 
 
 def test_the_command_prints_one_json_per_line_rows_then_the_summary(fake_table, capsys):
@@ -284,7 +284,7 @@ def test_the_scheduler_reads_only_the_tiers_in_datafabric_tiers_default_must(mon
     monkeypatch.setenv("DATAFABRIC_TIERS", "must, should")
     assert len(scheduled_watches()) == 35
     monkeypatch.setenv("DATAFABRIC_TIERS", "off")
-    assert {watch.id for watch in scheduled_watches()} == {"fda-drug-label", "gdelt-fda-approval", "who-recent"}
+    assert scheduled_watches() == []  # off 档任何时候都不读
     monkeypatch.setenv("DATAFABRIC_TIERS", "must,sometimes")
     with pytest.raises(FabricError) as bad:
         scheduled_watches()
@@ -341,3 +341,43 @@ def test_source_health_no_longer_carries_the_per_source_totals(monkeypatch):
                                          "coverage"}
     source = open(source_refresh.__file__, encoding="utf-8").read()
     assert not any(name in source for name in ("missing_from_store", "stored_current"))
+
+
+def _with_open(monkeypatch, names, tier_of=None):
+    """把清单里 names 这几项写上 "open": true（不改文件，只换 plates.load 读到的内容）。"""
+    data = plates.load()
+    for item in data["plates"]:
+        if item["watch_id"] in names:
+            item["open"] = True
+    monkeypatch.setattr(plates, "load", lambda: data)
+
+
+def test_open_turns_on_one_watch_without_its_tier(monkeypatch):
+    """清单里单独写了 "open": true 的入口，不看档位也被调度；别的同档入口不受影响。"""
+    monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
+    monkeypatch.delenv("DATAFABRIC_TIERS", raising=False)
+    assert plates.lint()["open"] == [] and plates.lint()["scheduled"] == 31
+    _with_open(monkeypatch, {"hkex"})
+    ids = {watch.id for watch in scheduled_watches()}
+    assert "hkex" in ids and "hkex-reports" not in ids and len(ids) == 32
+    found = plates.lint()
+    assert found["open"] == ["hkex"] and found["scheduled"] == 32
+
+
+def test_open_is_ignored_on_an_off_tier_watch(monkeypatch):
+    """off 档即使写了 open 也不读，lint 的 open 名单里也不列。"""
+    monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
+    monkeypatch.delenv("DATAFABRIC_TIERS", raising=False)
+    _with_open(monkeypatch, {"who-recent", "hkex"})
+    assert "who-recent" not in {watch.id for watch in scheduled_watches()}
+    found = plates.lint()
+    assert found["open"] == ["hkex"] and found["scheduled"] == 32
+    monkeypatch.setenv("DATAFABRIC_TIERS", "must,off")
+    assert "who-recent" not in {watch.id for watch in scheduled_watches()}
+
+
+def test_the_plates_totals_after_the_ruling():
+    """裁定后：fda-crl 站上报总数（site），sec-8k、sec-filings 先没有总数（none）。"""
+    items = plates.by_watch()
+    assert items["fda-crl"]["total_from"] == "site"
+    assert items["sec-8k"]["total_from"] == items["sec-filings"]["total_from"] == "none"

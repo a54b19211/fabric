@@ -8,7 +8,7 @@
 每行 {"watch_id","tier","state","site_total","stored","dup_rows","skipped","unread","gap","bottom_reached_at",
   "last_success_at","verdict"}，算法和字段含义见 fetch/coverage.py（接口 GET /api/fabric/collection/coverage 用同一份）。
 最后一行 {"plates": 清单版本号, "watches": n, "by_verdict": {...}, "must_ok": k, "must_total": m}。
---lint 只打印一行 {"watches","in_plates","missing","extra","tiers"}，对不上退出码 1。输出都是每行一个 JSON。
+--lint 只打印一行 {"watches","in_plates","missing","extra","tiers","open","scheduled"}，对不上退出码 1。输出都是每行一个 JSON。
 """
 
 import argparse
