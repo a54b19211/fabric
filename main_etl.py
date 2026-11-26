@@ -46,7 +46,7 @@ STEPS = ("fetch", "clean", "index")
 DEFAULT_STEPS = ("fetch", "clean")  # index 处理全库，只在 --only 点名时跑
 STATES = {"completed": "完成", "partial": "部分完成（读满 --max 条或到截止时间就停，来源还没读完，这是正常的）", "failed": "失败"}
 STOPS = {"upstream_exhausted": "来源读完了", "record_budget": "读满了 --max 条", "page_budget": "翻满了页数上限",
-         "deadline": "到了 --deadline 截止时间",
+         "deadline": "到了 --deadline 截止时间", "daily_quota": "openFDA 今天的请求数用完了（明天接着读）",
          "reached_known": "读到已存且没变的了（增量读取，前面的都读过）",
          "source_failed": "来源读取失败", "items_unread": "读到底了，但有几条读不到（网址和原因在运行记录的 unread_items 里）"}
 

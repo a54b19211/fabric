@@ -338,7 +338,7 @@ def _link_attachments(conn, run, prepared, version_ids):
 
 
 # 因为条数、页数或时间用完而停下的读取：来源没读完，状态记 partial
-_LIMIT_STOPS = ("page_budget", "record_budget", "deadline")
+_LIMIT_STOPS = ("page_budget", "record_budget", "deadline", "daily_quota")  # daily_quota：openFDA 今天的请求数用完，明天接着读
 
 
 def _stuck(run, coverage, new_ids):
@@ -347,8 +347,8 @@ def _stuck(run, coverage, new_ids):
     request = run.get("request_payload") or {}
     before = (request.get("continuation") or {}).get("cursor")
     after = (coverage.get("next_continuation") or {}).get("cursor")
-    if run["kind"] != "fetch" or not before or before != after or new_ids:
-        return None
+    if run["kind"] != "fetch" or not before or before != after or new_ids or coverage.get("stop_reason") == "daily_quota":
+        return None  # 今天的请求数用完而没前进，不是卡住：明天从同一个位置接着读
     return {"code": "no_progress",
             "message": f"这一段的条数额度是 {request.get('max_records')}，续读位置没有前进，也没读到新版本；"
                        "把条数额度调大（ops/read_leg.py 的 --records，定时计划的 records）"}
@@ -465,7 +465,7 @@ def job_input(run_id, attempt) -> FetchRequest:
 # 读取结果里原样记进运行 coverage 的部分（不是每个读取插件都有）
 REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "requests", "bytes", "source_total",
             "next_continuation", "attachment_coverage", "unread_items", "skipped_items", "window_coverage",
-            "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost")
+            "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost", "bottom_reached")
 # 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
 # http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）
 RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests")

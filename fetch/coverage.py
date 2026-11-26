@@ -92,7 +92,7 @@ def official_total(watch) -> int | None:
             raise ValueError(f"HTTP {response.status_code}")
         kind = "fda_crl" if source == "fda_api_enforcement" else source  # 同是 openFDA 的 meta.results.total
         return sources._api_total(kind, sources.parse_json(response.content.decode("utf-8")))
-    except Exception as exc:  # noqa: BLE001 -- 官方现数取不到不让整张表出不来，这一行记 unknown
+    except (Exception, transport.Stop) as exc:  # noqa: BLE001 -- 官方现数取不到（含 openFDA 今天的请求数用完）不让整张表出不来，这一行记 unknown
         logger.warning("官方现数取不到 {}：{}", watch.id, type(exc).__name__)
         return None
 

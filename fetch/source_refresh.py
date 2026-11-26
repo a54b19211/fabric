@@ -24,7 +24,7 @@ from datetime import timedelta
 from pydantic import Field, model_validator
 from sqlalchemy import text
 
-from fetch import fetch_job, plates, reconcile, transport
+from fetch import fetch_job, plates, rate, reconcile, transport
 from fetch.catalog import WATCHABLE, WATCHES, spec
 from fetch.windows import SEGMENTS_PER_CYCLE, cycle_request, first_unread
 from store import records
@@ -142,6 +142,7 @@ def refresh_once():
 
 def _step(watch, state, now):
     """这个 watch 的一步：定周期、建任务或看任务、处理读完的一段。出错记进 state（_failed）。"""
+    detail = None  # 底层那次运行的错误码和原话（这一段读取失败时才有）
     try:
         if "request" not in state:  # 新的一个周期
             request, start, end = cycle_request(watch, state, now)
@@ -167,17 +168,44 @@ def _step(watch, state, now):
         # items_unread：读到底了，只是有几条读不到（下一周期整份读，见 _segment_done），不算这一段失败
         unread_only = run.coverage.get("stop_reason") == "items_unread"
         if run.state not in ("completed", "partial") or (run.error and not unread_only):
+            detail = _run_detail(run)
             raise FabricError("source_watch_failed", "这一段读取失败", 503)
         state.pop("active_run_id")
         _segment_done(watch, state, run.coverage, now)
     except FabricError as exc:
-        _failed(watch, state, exc, now)
+        _failed(watch, state, exc, now, detail)
+
+
+def _run_detail(run) -> str:
+    """这一段运行失败的原因：运行记录里的错误码和原话（fabric_runs.error 的 code、message），如 "source_read_failed：公开来源读取
+    或格式校验失败（HTTP 500）…"。运行没有记错误（没跑完就是失败状态）就写它的状态。"""
+    error = run.error or {}
+    if error.get("code") or error.get("message"):
+        return f"{error.get('code') or ''}：{error.get('message') or ''}"[:500]
+    return f"运行状态 {run.state}，没有记错误"
+
+
+def _bottom(coverage) -> bool:
+    """这一段把列表读到底了：来源读到底（upstream_pagination_exhausted），或列表翻到了底、只是有条目读不到（bottom_reached，M37-R6）。"""
+    return bool(coverage.get("upstream_pagination_exhausted") or coverage.get("bottom_reached"))
+
+
+def _quota_wait(state, request, after, coverage, now):
+    """openFDA 今天的请求数用完了（stop_reason daily_quota，M37-R3）：这一段读到哪算哪，不算失败，也不算这一周期收工；
+    下一段等到明天（下一个 UTC 零点）再从同一个位置接着读。"""
+    if after:
+        request["continuation"] = after
+    state.update(state="idle", error=None, fail_streak=0, retry=False, next_check_at=rate.next_day_start().isoformat(),
+                 unclean=state.get("unclean", False) or bool(coverage.get("unread_items")))
 
 
 def _segment_done(watch, state, coverage, now):
     """读完的一段：还有下一段就接着读，否则这一周期收工。"""
     request, after = state["request"], coverage.get("next_continuation")
     stop = coverage.get("stop_reason")
+    if stop == transport.DAILY_QUOTA:
+        return _quota_wait(state, request, after, coverage, now)
+    had_bottom = bool(state.get("bottom_reached_at"))
     ended = coverage.get("upstream_pagination_exhausted") or stop in (transport.KNOWN, "items_unread")
     if after and after["cursor"] == (request.get("continuation") or {}).get("cursor"):
         raise FabricError("source_watch_no_progress", "续读位置没有前进", 503)
@@ -191,16 +219,24 @@ def _segment_done(watch, state, coverage, now):
         request["continuation"] = after
         state["state"] = "running"
         return
-    gap = None if after or ended else first_unread(coverage)  # GDELT 读到一半停下：从第一个没读到的窗口接着读
+    _cycle_done(watch, state, coverage, now, had_bottom, gap_free=bool(after or ended))
+
+
+def _cycle_done(watch, state, coverage, now, had_bottom, gap_free):
+    """这一周期收工：记窗口检查点和成功时间，定下一周期要不要整份读，回到 idle。gap_free：这一段不是在窗口中途停下的。"""
+    request = state["request"]
+    gap = None if gap_free else first_unread(coverage)  # GDELT 读到一半停下：从第一个没读到的窗口接着读
     if gap or state.get("window_ended_at"):
         state["window_checkpoint"] = gap or state["window_ended_at"]
     if gap is None:
         state["last_success_at"] = now.isoformat()
-    # 这一周期"遇到已存的就停"了，又有条目读不到：它们可能排在已存的后面，下一周期整份读一次
-    state["read_all"] = state.pop("unclean") and bool(request.get("known_stop"))
+    # 这一周期"遇到已存的就停"了，又有条目读不到：它们可能排在已存的后面，下一周期整份读一次。第一次读到底的这一周期（有条目读不到
+    # 也记读到底，M37-R6）也一样：从下一周期起才"遇到已存的就停"，这一周期没读到的条目不能被它跳过
+    first_bottom = not had_bottom and bool(state.get("bottom_reached_at"))
+    state["read_all"] = state.pop("unclean") and (bool(request.get("known_stop")) or first_bottom)
     state.update(state="idle", next_check_at=(now + timedelta(seconds=watch.cadence_seconds)).isoformat())
     del state["request"]
-    if coverage.get("upstream_pagination_exhausted"):  # 这一周期读到底了：页面不报总数的入口在这里对一次账
+    if _bottom(coverage):  # 这一周期读到底了（有条目读不到也算）：页面不报总数的入口在这里对一次账
         _reconcile(watch, state, now)
 
 
@@ -229,18 +265,20 @@ def _enough(watch, state):
 
 def _note_bottom(state, coverage, now):
     """真读到底（不是读到已存的）：记下读到底的时间，以后才许增量（windows.py）；站上报了总数就记下总数。"""
-    if coverage.get("upstream_pagination_exhausted"):
+    if _bottom(coverage):
         state["bottom_reached_at"] = now.isoformat()
     if isinstance(coverage.get("source_total"), int):
         state["source_total"] = coverage["source_total"]
 
 
-def _failed(watch, state, exc, now):
+def _failed(watch, state, exc, now, detail=None):
     """出错：cadence_seconds 秒后换一个新任务重读这一段。重读时不在已存的上停（retry）：前面几条可能是失败的这次存下的，
     停在它们上面就跳过了后面没存的。连续 GIVE_UP_AFTER 次放弃这一周期：下一周期从检查点重新规划，"遇到已存的就停"的整份读。"""
     state.pop("active_run_id", None)
     later = now + timedelta(seconds=watch.cadence_seconds)
-    state.update(state="blocked" if exc.status == 403 else "failed", error={"code": exc.code, "message": exc.message},
+    # error.detail：这一段失败时底层那次运行的错误码和原话（M37-R5）；不是读取失败（磁盘低水位等）没有底层运行，是 None
+    state.update(state="blocked" if exc.status == 403 else "failed",
+                 error={"code": exc.code, "message": exc.message, "detail": detail},
                  last_failure_at=now.isoformat(), next_check_at=later.isoformat(), retry=True,
                  fail_streak=state.get("fail_streak", 0) + 1)
     if state["fail_streak"] >= GIVE_UP_AFTER:

@@ -600,7 +600,8 @@ def _read_site_records(request, reader, start):
             reader.position = base + position + 1
             reader.api_row += 1
             skipping = skipping or bool(by_group and request.known_stop and position + 1 >= GROUP_LIMIT)
-    if not (yielded or start_i or group or nx):
+    if not (yielded or start_i or group or nx) and getattr(reader.driver, "total", None) != 0:
+        # 一条都没解析到，站上又没有报 0：列表页改版、接口改格式的样子，失败。站上自己报了 0 行（空页签、"暂无内容"）是读到底、0 行（M37-R1）
         raise FabricError("list_empty", LIST_EMPTY)
 
 
@@ -842,6 +843,9 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "records": [r for r in reader.records if r is not None],
         "complete": False,
         "upstream_pagination_exhausted": exhausted and error is None,
+        # 列表翻到了底（翻过最后一页，或翻到 history_from 以前），不管有没有条目读不到（items_unread）：计划状态据此记
+        # bottom_reached_at（M37-R6）。有条目读不到时上面一项是 False
+        "bottom_reached": exhausted,
         "stop_reason": stop,
         "error": error,
         "source_total": getattr(reader.driver, "total", None),

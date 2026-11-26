@@ -24,8 +24,13 @@ NEXT_LINK_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
 
 def _page_url(base_url, params) -> str:
-    """第一页的完整接口地址（续读位置记它；没有密钥，不带 api_key）。"""
+    """第一页的完整接口地址（续读位置记它；不带 api_key：密钥在发请求时才加，见 fetch.transport.get，环境变量 DATAFABRIC_OPENFDA_KEY）。"""
     return str(httpx.URL(base_url).copy_merge_params(params))
+
+
+def strip_api_key(url: str) -> str:
+    """去掉接口地址里的 api_key 参数：续读位置和进度里不留密钥（openFDA 的 Link 头可能把请求里的密钥原样带回来）。"""
+    return re.sub(r"([?&])api_key=[^&]*&?", lambda found: found.group(1), url).rstrip("?&")
 
 
 def _get_page(url, endpoint, fetched, *, params=None, end_on_404=False):
@@ -113,7 +118,7 @@ def _iter_search_after(api_cfg: dict) -> Iterator[dict]:
         link_header = resp.headers.get("Link", "")
         match = NEXT_LINK_RE.search(link_header)
         if match:
-            url = match.group(1)
+            url = strip_api_key(match.group(1))  # 下一页的地址不带密钥；取这一页时由 transport.get 再加
             if gate:
                 gate(url)  # 额度已满就停在这里，续读位置是下一页的地址
         else:

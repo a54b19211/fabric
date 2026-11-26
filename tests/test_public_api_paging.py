@@ -208,13 +208,23 @@ def test_crl_rows_without_an_identity_do_not_stop_the_read(monkeypatch):
     assert result["skipped_items"] == [{"id": "Under Review for Release", "reason": "信函待发布：没有类型、申请号和正文"}]
 
 
-def test_crl_old_letter_with_a_text_but_no_identity_is_unread_and_the_read_is_partial(monkeypatch):
-    """No guessed id: the letter is not stored, listed as an unread item, and a read that ended with one is not complete."""
+def test_crl_old_letter_with_a_text_but_no_type_is_stored_under_its_file_name(monkeypatch):
+    """M37-R4: a letter with a text but no type or application number is stored with the file name as its identity (the
+    projection says so in facts.identity); see tests/test_empty_and_broken.py for the rest."""
     old = {**crl("021164Orig1s000OtherActionLtrs.pdf"), "letter_type": None}
     serve(monkeypatch, [(200, {"meta": {"results": {"total": 2}}, "results": [old, crl("b.pdf")]})])
+    result = sources._read_public_api(FetchRequest(source_id="fda_crl", query="*", max_records=5))
+    assert [r.source_record_id.split("#")[0] for r in result["records"]] == ["021164Orig1s000OtherActionLtrs.pdf", "b.pdf"]
+    assert result["unread_items"] == [] and result["error"] is None and result["upstream_pagination_exhausted"]
+
+
+def test_crl_letter_with_a_text_but_no_file_name_is_unread_and_the_read_is_partial(monkeypatch):
+    """No guessed id: the letter is not stored, listed as an unread item, and a read that ended with one is not complete."""
+    nameless = {**crl("x"), "file_name": None}
+    serve(monkeypatch, [(200, {"meta": {"results": {"total": 2}}, "results": [nameless, crl("b.pdf")]})])
     partial = sources._read_public_api(FetchRequest(source_id="fda_crl", query="*", max_records=5))
     assert [r.source_record_id.split("#")[0] for r in partial["records"]] == ["b.pdf"]
-    assert [item["url"] for item in partial["unread_items"]] == ["021164Orig1s000OtherActionLtrs.pdf"]
+    assert [item["url"] for item in partial["unread_items"]] == ["None"]
     assert partial["error"]["code"] == "items_unread" and partial["stop_reason"] == "items_unread"
 
 

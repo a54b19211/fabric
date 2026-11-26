@@ -249,7 +249,8 @@ class _PublicApiRead:
             except FabricError as exc:
                 # openFDA CRL 里认不出身份的行，一条不卡住整次读取：没有正文的是还没发布的信函（file_name
                 # "Under Review for Release"，没有类型、申请号），没有内容可存，记在 skipped_items；有正文却缺类型或申请号的
-                # 是老信函，不猜编号，记为读不到（unread_items，和站点插件一样）。别的来源仍然报错
+                # 老信函用文件名做身份存下来（projection.crl_identity，不会走到这里）；有正文但连文件名都没有的，不猜编号，
+                # 记为读不到（unread_items，和站点插件一样）。别的来源仍然报错
                 if self.source != "fda_crl":
                     raise
                 name = str(data_item.get("file_name"))
@@ -331,6 +332,12 @@ class _PublicApiRead:
         }
 
 
+def _reason(exc) -> str:
+    """失败原因写进错误：来源回的状态码（"HTTP 500"）或异常类名；不带网址和异常里的别的内容（网址里可能有密钥）。"""
+    text = str(exc)
+    return text if isinstance(exc, ValueError) and re.fullmatch(r"HTTP [0-9]{3}", text) else type(exc).__name__
+
+
 def _read_public_api(request: FetchRequest) -> dict:
     """ClinicalTrials / Europe PMC / FDA CRL 的公开接口分页读取（PubMed 见 _read_pubmed）。返回真实完成/截断/失败
     及已读原件；HTTP异常绝不伪装EOF。预算用完停在最后读完的一页，续读位置指向下一页。"""
@@ -355,8 +362,8 @@ def _read_public_api(request: FetchRequest) -> dict:
         except FabricError as exc:
             read.error = {"code": exc.code, "message": exc.message}
             read.stop = "source_failed"
-        except (httpx.HTTPError, UnicodeError, ValueError, TypeError, KeyError, IndexError):
-            read.error = {"code": "source_read_failed", "message": "公开来源读取或格式校验失败；已读原件单独保留"}
+        except (httpx.HTTPError, UnicodeError, ValueError, TypeError, KeyError, IndexError) as exc:
+            read.error = {"code": "source_read_failed", "message": f"公开来源读取或格式校验失败（{_reason(exc)}）；已读原件单独保留"}
             read.stop = "source_failed"
     if read.unread and read.stop in ("upstream_exhausted", transport.KNOWN) and read.error is None:
         # 读到底（或读到旧的）了，但有几条存不了：和站点插件一样不能说读完，运行标“部分完成”

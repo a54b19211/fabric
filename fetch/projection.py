@@ -143,7 +143,10 @@ EXTERNAL_FIELDS = {
 }
 
 
-def crl_id(data: dict) -> str:
+def crl_identity(data: dict) -> tuple[str, str]:
+    """一封信的记录号和身份依据：日期、类型、申请号都有的，是文件名加这三项的指纹（"composite"）；缺类型或申请号（老信函，现在
+    4 封）但有正文的，身份由文件名派生：文件名加整行内容的指纹（"file_name"，M37-R4，投影的 facts 里记 identity；同名内容相同是同一条，内容不同是不同条）；没有正文又缺这些的是还没发布的
+    占位行（file_name 是 "Under Review for Release"），没有内容可存，照旧报 ambiguous_native_id，由读取方记进 skipped_items。"""
     name = data.get("file_name")
     if not isinstance(name, str) or not name.strip():
         raise FabricError("missing_native_id", "FDA信函缺file_name，不生成猜测ID")
@@ -152,11 +155,18 @@ def crl_id(data: dict) -> str:
         data.get("letter_type"),
         data.get("application_number"),
     ]
-    if not all(value not in (None, "", []) for value in components):
-        raise FabricError(
-            "ambiguous_native_id", "FDA信函复合身份字段不足，须按原件核对后采用"
-        )
-    return name + "#" + sha256(canonical(components))[:24]
+    if all(value not in (None, "", []) for value in components):
+        return name + "#" + sha256(canonical(components))[:24], "composite"
+    text = data.get("text")
+    if isinstance(text, str) and text.strip():
+        return name + "#" + sha256(canonical(data))[:24], "file_name"  # 同名可以有几封内容不同的：身份带内容指纹
+    raise FabricError(
+        "ambiguous_native_id", "FDA信函复合身份字段不足，须按原件核对后采用"
+    )
+
+
+def crl_id(data: dict) -> str:
+    return crl_identity(data)[0]
 
 
 def project_record(source_id: str, item: ArchiveRecord) -> dict:
@@ -297,14 +307,21 @@ FDA_CRL_FIELDS = {
 
 
 def _project_fda_crl(item, data) -> dict:
-    if item.source_record_id != crl_id(data):
+    native, identity = crl_identity(data)
+    if item.source_record_id != native:
         raise FabricError("native_id_mismatch", "FDA复合来源ID与原件不一致")
     facts, locators = _facts(data, FDA_CRL_FIELDS)
-    # 标题：谁收到的、什么信、哪个申请、信上的日期；没有公司名才退到文件名
+    if identity == "file_name":  # 缺类型或申请号的老信函：用文件名做身份，facts 里写明（M37-R4）
+        facts["identity"], locators["identity"] = "file_name", {"json_pointer": "/file_name"}
+    # 标题：谁收到的、什么信、哪个申请、信上的日期；没有公司名才退到文件名。缺的项不写"None"
     applications = data.get("application_number")
     applications = ", ".join(map(str, applications)) if isinstance(applications, list) else str(applications or "")
-    title = (f"{data.get('company_name') or data.get('file_name')} - {data.get('letter_type')} "
-             f"({applications}, {data.get('letter_date')})")
+    detail = ", ".join(part for part in (applications, str(data.get("letter_date") or "")) if part)
+    title = str(data.get("company_name") or data.get("file_name"))
+    if data.get("letter_type"):
+        title += f" - {data['letter_type']}"
+    if detail:
+        title += f" ({detail})"
     clean_text = data.get("text") or ""
     if not isinstance(clean_text, str):
         raise FabricError("invalid_source_fields", "FDA信函text字段不是文本")

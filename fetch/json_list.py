@@ -46,7 +46,7 @@ class JsonListDriver(JsClickDriver):
         super().__init__(site_key, profile, start_url)
         self.spec = profile["json_lists"][start_url]
         self.page_url = start_url.split("#", 1)[0]
-        self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有）
+        self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有；报 0 的空页签是 0，没报是 None）
 
     def iter_table_data(self, resume_at: int = 0):
         yield from self._stream(lambda emit: self._crawl(emit, resume_at))
@@ -75,10 +75,12 @@ class JsonListDriver(JsClickDriver):
                         self._choose(page, index, value)
                     data = self._act(page, api, lambda: page.locator(self.spec.get("submit", "button.searchBtn"))
                                      .first.click())
-                if self.spec.get("tab") and not data.get("total"):
-                    self.total = 0
-                    logger.info(f"[列表数据] {self.start_url} 这个页签现在 0 行")
-                    return  # 空页签没有分页控件
+                if self.spec.get("tab") and not data.get("total") and not data.get("records"):
+                    # 空页签（页面显示“暂无内容”，没有分页控件）：站上的列表数据报 total=0 才是 0 行（读取方当读到底、不算失败）；
+                    # 没有 total、也没有行是“没解析到”，total 留 None，读取方报 list_empty（M37-R1）
+                    self.total = _count(data.get("total"))
+                    logger.info(f"[列表数据] {self.start_url} 这个页签现在 {self.total} 行")
+                    return
                 data = self._act(page, api, lambda: self._pager(page, ".layui-laypage-limits select")
                                  .select_option(PAGE_SIZE))
                 current = 1
@@ -88,9 +90,8 @@ class JsonListDriver(JsClickDriver):
                     data = self._act(page, api, lambda: self._jump(page, current))
                     if not emit([None] * (skip_pages * size)):  # 前面的行：读取方按位置丢掉，只给占位
                         return
-                total = data.get("total", 0)
-                self.total = _count(total)
-                logger.info(f"[列表数据] {self.start_url} 共 {total} 行，从第 {current} 页读")
+                self.total = _count(data.get("total"))  # 没报总数就是 None，不当 0
+                logger.info(f"[列表数据] {self.start_url} 共 {self.total} 行，从第 {current} 页读")
                 while current <= self.max_pages:
                     rows = data.get("records") or []
                     if not rows:

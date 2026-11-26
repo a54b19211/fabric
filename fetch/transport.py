@@ -2,6 +2,9 @@
 
 - get(url)：先等这个站点的限速间隔（fetch.rate），再发 GET；超时和 429 有界重试（retry_5xx=True 时 5xx 也重发），每次重发前重新等限速；
   单个响应超过 cap 字节就放弃（防内存）。返回普通的 httpx.Response（正文已读完）。
+  openFDA（api.fda.gov）的请求另有两条（M37）：5xx 或超时同一个请求最多再发 2 次，间隔 5 秒、15 秒（retry_delays，睡眠走 pause，
+  测试里可以换掉）；每个真发出去的请求（含重发）取一个按天的号（fetch.rate.take_daily），当天用完抛 Stop("daily_quota")，
+  配了 DATAFABRIC_OPENFDA_KEY 就在请求参数里带上 api_key。
 - wait(url)：用浏览器或 scrapling 打开页面之前调一次：只等限速、记一个请求。site_only(url) 是开浏览器时加的参数：
   页面上只有这个站点自己的请求发得出去。
 - Budget：读取插件自己建一个、在自己的循环里调：存一条之前 take_record（读满了就停），要发请求之前
@@ -28,6 +31,8 @@ ERROR_KEY = "error"  # SENT["status"] 里连不上、超时、没拿到响应的
 # retry_5xx 时也重发的状态码：网关/服务暂时不可用（Europe PMC 的慢检索偶尔回一个 190 字节的非 200 错误页，
 # 2026-11-19 一天 16 次，重发一般就好）。默认不重发 5xx：SEC 等来源的 5xx 原样交回
 SERVER_ERRORS = frozenset({500, 502, 503, 504})
+DAILY_QUOTA = "daily_quota"  # stop_reason：这个站点今天的请求数用完了（openFDA），续读位置给出，第二天接着读
+OPENFDA_RETRY_DELAYS = (5, 15)  # openFDA 的 5xx 或超时：同一个请求最多再发 2 次，先等 5 秒再等 15 秒
 
 
 class Stop(BaseException):
@@ -128,40 +133,98 @@ def site_only(url, proxy=None) -> list[str]:
     return [f"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {host}, EXCLUDE *.{host}"]
 
 
+def pause(seconds):
+    """重发前的等待。单独一个函数，测试里换掉就不用真等。"""
+    time.sleep(seconds)
+
+
+class _Resends:
+    """一次 get 的重发安排：这次没成，要不要重发、先等几秒。
+    老规则：超时马上重发，429（retry_5xx 时还有 5xx）先等 delay 秒（每次翻倍），都最多发 tries 次。
+    给了 table（openFDA 的 5xx 或超时）：5xx 和超时按这张表依次等（表用完才算失败），不占 tries；429 仍按老规则。"""
+
+    def __init__(self, tries, delay, table, retry_5xx, deadline):
+        self.tries, self.delay, self.table = tries, delay, list(table or ())
+        self.given, self.retry_5xx, self.deadline = table is not None, retry_5xx, deadline
+        self.attempt = 1  # 老规则下已经发了几次
+
+    def after_timeout(self):
+        """超时：返回重发前等几秒（0 是马上重发），不重发返回 None。"""
+        if self.given:
+            return self._from_table()
+        if self.attempt == self.tries:
+            return None
+        self.attempt += 1
+        return 0.0  # 超时多半是这条连接没通（个别 CDN 节点会卡住）：换一条马上重发，间隔由限速保证
+
+    def after_response(self, response):
+        code = response.status_code
+        if self.given and code in SERVER_ERRORS:
+            return self._from_table()
+        if not (code == 429 or (self.retry_5xx and code in SERVER_ERRORS)) or self.attempt == self.tries:
+            return None
+        wait = self.delay
+        if self._late(wait):  # 等不到下一次了：把这个响应交回去
+            return None
+        self.delay, self.attempt = min(self.delay * 2, 60.0), self.attempt + 1
+        return wait
+
+    def _from_table(self):
+        if not self.table or self._late(self.table[0]):
+            return None
+        return self.table.pop(0)
+
+    def _late(self, wait) -> bool:
+        return self.deadline is not None and time.monotonic() + wait >= self.deadline
+
+
 def get(url, params=None, *, client=None, headers=None, cap=8 * 1024 * 1024, timeout=20.0, tries=None,
-        deadline=None, retry_5xx=False) -> httpx.Response:
+        deadline=None, retry_5xx=False, retry_delays=None) -> httpx.Response:
     """GET url。每次发之前等限速；超时或 429（retry_5xx 时还有 5xx）最多发 tries 次（默认 1 + APP.TASK_RETRIES），之后先等
     APP.TASK_RETRY_DELAY 秒（每次翻倍）。deadline（time.monotonic() 的值）到了就不再发，抛 Stop("deadline")；
     429 之后等不到下一次了，就把这个 429 交回去。响应超过 cap 字节抛 ValueError("response_too_large")。
-    client 不给就临时开一个（跟随重定向）。"""
+    client 不给就临时开一个（跟随重定向）。
+    openFDA（api.fda.gov）：retry_delays 不给就用 OPENFDA_RETRY_DELAYS（5xx、超时按它重发）；每个真发出去的请求取一个按天的号，
+    用完抛 Stop("daily_quota")；配了 DATAFABRIC_OPENFDA_KEY 就带上 api_key（密钥不出现在网址、日志里）。"""
     from settings import APP
 
     tries = tries or 1 + max(0, APP.TASK_RETRIES)
     delay = min(max(float(APP.TASK_RETRY_DELAY), 0.0), 60.0)
+    openfda = rate.is_openfda(url)
+    if openfda and retry_delays is None:
+        retry_delays = OPENFDA_RETRY_DELAYS
+    if openfda and rate.openfda_key():  # 给了参数就加在参数里；网址自带查询串（续读用的下一页地址）就加在网址上，不覆盖它
+        if params:
+            params = {**params, "api_key": rate.openfda_key()}
+        else:
+            url = str(httpx.URL(url).copy_merge_params({"api_key": rate.openfda_key()}))
+    resends = _Resends(tries, delay, retry_delays, retry_5xx, deadline)
     own = client is None
     client = client or httpx.Client(follow_redirects=True)
     try:
-        for attempt in range(1, tries + 1):
+        while True:
             rate.wait_for_url(url)
             if deadline is not None and time.monotonic() >= deadline:
                 raise Stop("deadline")
+            if not rate.take_daily(url):
+                raise Stop(DAILY_QUOTA)
             SENT["requests"] += 1
             try:
                 response = _read(client, url, params, headers, cap, timeout)
             except httpx.TimeoutException:
                 note_error()
-                if attempt == tries:
+                wait = resends.after_timeout()
+                if wait is None:
                     raise
-                continue
             except httpx.HTTPError:
                 note_error()
-                raise  # 超时多半是这条连接没通（个别 CDN 节点会卡住）：换一条马上重发，间隔由限速保证
-            late = deadline is not None and time.monotonic() + delay >= deadline
-            retried = response.status_code == 429 or (retry_5xx and response.status_code in SERVER_ERRORS)
-            if not retried or attempt == tries or late:
-                return response
-            time.sleep(delay)
-            delay = min(delay * 2, 60.0)
+                raise
+            else:
+                wait = resends.after_response(response)
+                if wait is None:
+                    return response
+            if wait:
+                pause(wait)
     finally:
         if own:
             client.close()
