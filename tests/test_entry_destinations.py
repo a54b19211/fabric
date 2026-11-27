@@ -137,3 +137,15 @@ def test_external_skipped_url_pattern_list_pages_count_every_row_as_the_first_pa
 
 def test_external_skipped_the_base_class_is_the_one_that_walks_the_rows():
     assert UrlPatternDriver._dated_rows is BasePaginationDriver._dated_rows
+
+
+def test_external_skipped_the_same_url_listed_twice_on_a_site_without_article_numbers_is_skipped_the_second_time(fake_web, monkeypatch):
+    """站上把同一篇列了两遍（cde 的政策法规在第 2、3 页交界处）：第二次出现记跳过（duplicate_article），不再读一遍，三个条目都算进 rows_listed。"""
+    class Driver:
+        def iter_detail_urls(self):
+            yield from [OWN, OWN, OTHER_SITE]
+
+    monkeypatch.setattr(site_crawler, "make_driver", lambda site, profile, url: Driver())
+    got = read_site(FetchRequest(source_id="cde", query=POLICY, max_records=100))
+    assert pages_of(got) == [OWN] and got["rows_listed"] == 3
+    assert got["skipped_items"] == [{"url": OWN, "reason": "duplicate_article"}, {"url": OTHER_SITE, "reason": "off_site_link"}]

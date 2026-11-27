@@ -282,6 +282,7 @@ class _Reader:
         self.listed_any = False  # 列表上有没有出现过条目（一条都没有是 list_empty）
         self.seen_base = 0  # 这一段交出的第一行在整个列表里的序号
         self.articles, self.article_key = set(), self.profile.get("article_key")  # 一篇一条记录：这一段见过的文章编号
+        self.urls = set()  # 没有文章编号的站点：这一段读过的详情页网址（同一个网址第二次出现是 duplicate_article）
         # 列表数据直读：列表中途动了、翻页多读一遍的行（移动重读，M39-R7）。moved_left：这一段开头还有几行可以算跨段的移动重读
         # （续读位置里记的上一段最后一次取页的总数 tot 和这一段第一次取页的总数比，加上上一段没用完的 mv）；None 是这一段还没读到任何一行。
         # rr_left：一段之内认出的那一块里还剩几行（读取方读到 ReRead 记下），都记进续读位置，下一段接着算
@@ -773,8 +774,11 @@ def _row_reason(reader, url, column):
         return "off_site_link"
     if column and not re.search(column, url):
         return "outside_column"
-    if key and _duplicate_article(reader.site, url, key, reader.articles):
+    if key:
+        return "duplicate_article" if _duplicate_article(reader.site, url, key, reader.articles) else None
+    if url in reader.urls:  # 没有文章编号的站点（cde 等）：同一个网址在这一段里第二次出现（站上把同一篇列了两遍，如两页交界处）
         return "duplicate_article"
+    reader.urls.add(url)
     return None
 
 
