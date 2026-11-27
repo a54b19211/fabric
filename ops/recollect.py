@@ -9,6 +9,9 @@
 先决条件：
   - 环境变量 FABRIC_DB 必须显式给（fabric 或 fabric_check，并且就是 DATAFABRIC_DATABASE_URL 指向的库），否则最后一行
     {"error": "FABRIC_DB_required"}、退出码 2，什么请求都不发（检查在导入业务模块、连库之前）。
+  - 门（M39-R4）：FABRIC_DB=fabric（正式库）时，先看 /data/tmp 下最近一份必采档的闸门结果（ops/ready.py --tier must 存的
+    ready-<时间>.json）：没有，或者里面 summary.ready 不是 true，最后一行 {"error": "not_ready"}、退出码 3，不连库、不发请求
+    （在 FABRIC_DB 检查之后）。不设时限（重采要跑好几天；时限卡在清库那一步，M40）。FABRIC_DB=fabric_check 不受这一条限制。
   - 清单（fetch/plates.json）里档位是 off（不采）的计划拒绝重采：最后一行 {"error": "off_tier_watch", "watch_ids": [...]}、
     退出码 2，不连库、不发请求。指定的计划不受 DATAFABRIC_TIERS 限制（只有常驻调度看它）。
   - 开头先跑 ops/preflight.py 的自检（国内站点必须直连），有不符就退出（退出码 1），不发请求。
@@ -33,6 +36,8 @@ ALLOWED_DB = ("fabric", "fabric_check")
 TERMINAL = ("idle", "failed", "blocked")
 MAX_STEPS = 2000  # 一个计划最多走这么多步（旧脚本 /data/tmp/recollect_1125.py 的上限）
 LOG_DIR = Path("/data/tmp")
+READY_DIR = Path("/data/tmp")  # ops/ready.py 存结果的地方（ready-<时间>.json）；门（ready_refusal）从这里找最近一份
+NOT_READY_EXIT = 3
 
 
 def say(data) -> None:
@@ -49,6 +54,22 @@ def db_refusal(env) -> dict | None:
     if urlparse(env.get("DATAFABRIC_DATABASE_URL", "")).path != "/" + name:
         return {"error": "FABRIC_DB_mismatch"}  # 没经 scripts/fabric.sh，连接串没有换成 FABRIC_DB
     return None
+
+
+def ready_refusal(env) -> dict | None:
+    """门（M39-R4）：对正式库（FABRIC_DB=fabric）重采之前，最近一份必采档闸门结果（READY_DIR 下 ready-*.json，按文件名里的时间，
+    最新的在后）里 summary.ready 得是 true；没有结果、读不了、不是 true 都是 not_ready。别的档位或单个入口（--tier should、--watch）
+    的结果不算：它们过了不代表必采档全修好了。隔离库不受这条限制。不设时限。"""
+    if env.get("FABRIC_DB") != "fabric":
+        return None
+    for path in sorted(READY_DIR.glob("ready-*.json"), reverse=True):
+        try:
+            summary = json.loads(path.read_text(encoding="utf-8")).get("summary") or {}
+        except (OSError, ValueError, AttributeError):
+            return {"error": "not_ready"}  # 最新的一份读不了：不当它过了
+        if summary.get("tier") == "must":
+            return None if summary.get("ready") is True else {"error": "not_ready"}
+    return {"error": "not_ready"}
 
 
 def make_due(key: str) -> None:
@@ -192,7 +213,10 @@ def main(argv=None) -> int:
     refusal = db_refusal(os.environ)
     if refusal:  # 还没导入任何业务模块、没连库、没发请求
         return finish(refusal, 2)
-    parser = argparse.ArgumentParser(description="按计划重采（经 scripts/fabric.sh run，FABRIC_DB 必须显式给）")
+    not_ready = ready_refusal(os.environ)
+    if not_ready:  # 必采档的闸门没过：不连库、不发请求
+        return finish(not_ready, NOT_READY_EXIT)
+    parser =argparse.ArgumentParser(description="按计划重采（经 scripts/fabric.sh run，FABRIC_DB 必须显式给）")
     parser.add_argument("watch_ids", nargs="+", help="fetch/catalog.py · WATCHES 里的计划 id")
     parser.add_argument("--max-segments", type=int, default=0, help="每个计划最多读几段就停，状态记 stopped（默认读完）")
     args = parser.parse_args(argv)

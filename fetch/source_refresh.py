@@ -98,9 +98,10 @@ def scheduled_watches():
 
 def _key(watch):
     """状态行的键：配置（补齐默认值）的 sha256；改了配置就是新 watch。和以前存在 publication_outbox 时的 event_key 同一算法
-    （所以不算后来才有的 known_stop），旧状态要搬过来时按键对得上。"""
+    （所以不算后来才有的 known_stop、cycle_started_at），旧状态要搬过来时按键对得上。"""
     data = watch.model_dump(mode="json")
     data["request"].pop("known_stop")
+    data["request"].pop("cycle_started_at")  # M39-R7 加的请求字段：不进键，不然每个计划都成了新 watch、旧状态丢了
     return "source-watch:" + sha256(canonical(data))
 
 
@@ -155,6 +156,7 @@ def _step(watch, state, now):
             if records.disk_status()["low"]:
                 raise FabricError("source_watch_disk_low", "磁盘低水位，暂停新的采集", 503)
             request = {**state["request"], "known_stop": 0} if state.get("retry") else state["request"]
+            request = {**request, "cycle_started_at": state.get("cycle_started_at")}  # 读取层认周期里的重复行要用（M39-R7）
             run, _ = records.create_fetch(FetchRequest.model_validate(request))
             state["active_run_id"] = run.id
         if run.state in ("queued", "running"):

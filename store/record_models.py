@@ -43,6 +43,13 @@ class GroupStart(NamedTuple):
     index: int
 
 
+class DupRow(NamedTuple):
+    """列表数据直读（fetch/json_list.py）里站上自己重复、并掉的一行（身份相同、各栏完全相同）：占列表里的一个位置，不出记录。
+    id 是它的受理号（没有就是身份）；fetch/site_crawler.py 的读取方读到这一行时才记进回执的 dup_rows、dup_ids。"""
+
+    id: str
+
+
 def make_uuid(identifier: str) -> str:
     """URL、文件路径或"来源:记录键"的确定性 UUID5：同一个标识永远得到同一个 UUID。"""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, identifier))
@@ -228,6 +235,9 @@ class FetchRequest(BaseModel):
     continuation: FetchContinuation | None = None
     # 增量读取（定时刷新用）：连续读到这么多条"库里已有且没变"的就停（stop_reason=reached_known），0 = 不停
     known_stop: int = Field(default=0, ge=0, le=100)
+    # 定时刷新填：这一周期开始的时间（计划状态里的 cycle_started_at）。列表数据直读的站点靠它认"周期里第二次读到"的重复行（M39-R7）；
+    # 不给（手动读一段）就只认一段之内的
+    cycle_started_at: datetime | None = None
 
     @model_validator(mode="after")
     def fixed_scope(self):

@@ -5,6 +5,8 @@ reconciled）共用。
 回执放在 fabric_runs.coverage（每段一行运行）：rows_listed（列表上走过的条数，M35-R3）、skipped_items、unread_items（条目列表）、
 dup_rows（M38 起才有，没有就是 0）。一个周期的各段是同一个来源、同一个 query（入口）的运行，第一段没有续读位置
 （request_payload.continuation 为空），后面每段接着前一段。
+dup_rows 是整个周期的数（M39-R7）：读取层按周期认重复行，一对重复行被续读切在两段里的，只在读到第二行的那一段记 1 次，
+所以各段的 dup_rows 加起来就是这个周期站上重复的行数，这里不用另外去重。
 """
 
 from __future__ import annotations

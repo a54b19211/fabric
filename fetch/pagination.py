@@ -23,7 +23,7 @@ from clean.excel_parser import _rows_to_markdown
 from fetch import transport
 from fetch.site_profiles import DEFAULT_HEADERS, SITE_PROFILES
 from fetch.web_client import fetch_page
-from store.record_models import make_uuid
+from store.record_models import FabricError, make_uuid
 
 
 def open_list_page(pw_page, url: str, timeout: int = 30000) -> None:
@@ -61,6 +61,18 @@ class BasePaginationDriver(ABC):
         self.page_url = None  # 同上，这一页的网址（只有按“下一页”链接翻页的驱动才记，续读靠它直接取这一页）
         self._from_page, self._from_url = 0, None  # 续读：从第几页读起（resume_at 设）
 
+    first_page_rows = None  # 第 1 页实际列出的行数（回执 first_page_rows）；这一次读取不是从第 1 页读起的是 None
+    last_page = None  # 分页控件上显示的最后一页（回执 last_page）；取不到是 None
+    _pages_listed = 0  # 这一次读取交出了几页（类属性给默认值：测试里绕过 __init__ 的替身驱动也能用）
+    _first_page_entries = None  # 点击翻页的列表：第 1 页上列表条目元素的个数（站点配置有 wait_selector 才数；没有就数链接）
+
+    def _note_first_page(self, count: int) -> None:
+        """记下第 1 页列出了几行（M39 闸门拿它核站点配置的 page_size）：只在这一次读取从第 1 页读起、而且是交出的第一页时记；
+        从别的页读起的不记。只记数，不改读取。"""
+        if self._pages_listed == 0 and getattr(self, "_from_page", 0) == 0:
+            self.first_page_rows = count
+        self._pages_listed += 1
+
     def resume_at(self, page: int, page_url: str | None = None) -> bool:
         """续读：直接从列表第 page 页（从 0 数）读起，不取它前面的列表页。能直接取这一页就返回 True；这种翻页驱动做不到
         就返回 False，调用方照老办法从头重放。"""
@@ -75,6 +87,7 @@ class BasePaginationDriver(ABC):
         for page in self._iter_list_pages():
             if history_from and self.site_cfg.get("list_row_selector"):
                 rows = self._dated_rows(page)
+                self._note_first_page(len(rows))
                 urls = [url for url, day in rows if not day or day >= history_from]
                 older = any(day and day < history_from for _, day in rows)
                 logger.info(f"  提取到 {len(rows)} 条详情页链接，{len(rows) - len(urls)} 条早于 {history_from}")
@@ -85,6 +98,7 @@ class BasePaginationDriver(ABC):
                     return
                 continue
             urls = self._extract_detail_urls(page)
+            self._note_first_page(len(urls))
             logger.info(f"  提取到 {len(urls)} 条详情页链接")
             if not urls:  # 这一页一条都没有：列表到头了（或页面改版）；不再往后翻，再翻只会得到更多空页或 404
                 return
@@ -261,6 +275,7 @@ class JsClickDriver(BasePaginationDriver):
     def iter_detail_urls(self):
         """逐页产出详情页链接：翻到哪一页，就先交那一页的链接。"""
         for page_urls in self._stream(self._playwright_crawl):
+            self._note_first_page(self._first_page_entries or len(page_urls))
             yield from page_urls
 
     def iter_table_data(self):
@@ -402,6 +417,9 @@ class JsClickDriver(BasePaginationDriver):
                 if self.wait_sel:
                     pw_page.wait_for_selector(self.wait_sel, timeout=15000)
                 self.total = self._read_total(pw_page)
+                self._select_page_size(pw_page, item_link_selector)  # 站点配置 select_page_size：先选每页条数，再跳页（续读位置的页码按它算）
+                self.last_page = self._read_last_page(pw_page)
+                self._check_pager(self.site_cfg.get("page_size"))
 
                 page_count = self._jump_to(pw_page, item_link_selector, self._from_page) if self._from_page else 0
                 while page_count < self.max_pages:
@@ -418,6 +436,8 @@ class JsClickDriver(BasePaginationDriver):
                     if not page_urls:  # 这一页一条都没有：列表到头了（或页面改版），不再翻
                         break
                     self.page = page_count
+                    if self._pages_listed == 0:  # 第 1 页的行数数列表条目元素（wait_selector，含链到别站的），不数匹配 list_item_selector 的链接
+                        self._first_page_entries = len(pw_page.query_selector_all(self.wait_sel)) if self.wait_sel else None
                     if not emit(page_urls):  # 调用方读满了，不再翻
                         break
 
@@ -433,21 +453,7 @@ class JsClickDriver(BasePaginationDriver):
                     old_first = first_links[0].get_attribute("href") if first_links else ""
                     self._turn(next_btn)
 
-                    if old_first:
-                        safe_selector = item_link_selector.replace("'", "\\'")
-                        safe_old = old_first.replace("'", "\\'")
-                        try:
-                            pw_page.wait_for_function(
-                                f"""() => {{
-                                    const els = document.querySelectorAll('{safe_selector}');
-                                    return els.length > 0 && els[0].getAttribute('href') !== '{safe_old}';
-                                }}""",
-                                timeout=10000,
-                            )
-                        except Exception as exc:
-                            raise RuntimeError("JS翻页未确认新列表，停止本轮采集") from exc
-                    else:
-                        pw_page.wait_for_timeout(3000)
+                    self._wait_new_list(pw_page, item_link_selector, old_first)  # 等列表换成新的一页（和跳页后同一个等法）
 
                     page_count += 1
 
@@ -457,6 +463,52 @@ class JsClickDriver(BasePaginationDriver):
                         ctx.close()
                 finally:
                     browser.close()
+
+    def _select_page_size(self, pw_page, link_selector: str) -> None:
+        """站点配置 select_page_size（如 cde 的 "50"）：先用分页控件的“每页条数”下拉（.layui-laypage-limits select）选这个数，
+        等列表换成这么多条再往下读；不配就不动（默认每页 10 条）。跳页、续读位置里的页码都是按选定的每页条数算的，所以必须在跳页之前。
+        和 fetch/json_list.py 选每页条数是同一个控件、同一个选择器。数的是列表条目元素（站点配置 wait_selector，如 cde 的 div.news_item），
+        不是匹配 list_item_selector 的链接（有的条目链到别站，不匹配）；没有 wait_selector 才数链接。选前页面已经有 min(选定条数, 总数)
+        条（总数不到一页）就不用等；选了以后条目数没到 min(选定条数, 总数) 就是没刷新，当失败。"""
+        size = self.site_cfg.get("select_page_size")
+        if not size:
+            return
+        counted = self.wait_sel or link_selector
+        expected = min(int(size), self.total) if self.total else 0
+        already = bool(expected) and len(pw_page.query_selector_all(counted)) >= expected
+        transport.wait(self.start_url)
+        transport.note_list()
+        self._pager(pw_page, ".layui-laypage-limits select").select_option(size)
+        if already:
+            return
+        if not expected:
+            pw_page.wait_for_timeout(3000)
+            return
+        safe = counted.replace("'", "\\'")
+        try:
+            pw_page.wait_for_function(f"() => document.querySelectorAll('{safe}').length >= {expected}", timeout=10000)
+        except Exception as exc:
+            transport.note_error()
+            raise RuntimeError(f"选每页 {size} 条后列表没有刷新") from exc
+
+    @staticmethod
+    def _read_last_page(pw_page):
+        """分页控件上显示的最后一页：当前显示的分页控件里各页码按钮（data-page）的最大值；取不到是 None（取不到就不判 pager_capped）。只读页面。"""
+        try:
+            numbers = [(el.get_attribute("data-page") or "") for el in pw_page.query_selector_all(".layui-laypage a[data-page]")
+                       if el.is_visible()]
+        except Exception:  # noqa: BLE001 -- 没有分页控件、页面替身没有这个方法：取不到
+            return None
+        pages = [int(number) for number in numbers if number.isdigit()]
+        return max(pages) if pages else None
+
+    def _check_pager(self, per_page) -> None:
+        """翻页器有上限（M39）：总数 ÷ 每页条数（向上取整）比控件上显示的最后一页多，后面的翻不到，不许悄悄只采翻得到的那部分：
+        失败，错误码 pager_capped，原话带总数、每页条数、翻得到的最后一页。总数、每页条数、最后一页缺任何一个都不判。"""
+        total, last = self.total, self.last_page
+        if total and per_page and last and -(-total // per_page) > last:
+            raise FabricError("pager_capped", "pager_capped " + json.dumps(
+                {"total": total, "page_size": per_page, "last_page": last}))
 
     def _read_total(self, pw_page):
         """分页控件上的“共 N 条”（站点配置 total_selector 指的元素，如 layui 的 .layui-laypage）→ 站上总条数。先看控件里

@@ -19,7 +19,15 @@
       extra      函数（可不给）：正文字段 → 规范化字段，进记录的 extra
 站上自己重复的行（身份相同、各栏完全相同，如受理品种里同一受理号列了两遍）并成一条：第二行起不出记录，回执记 dup_rows（条数）
 和 dup_ids（受理号，没有受理号的用身份），对账表按它平账（M38-R2）。身份相同但内容不同的不并、不计数，照出记录（存成同一条的新版本），
-对账时会留下差额。重复只在这一段读取里认（续读的前面几页是占位，不比）。
+对账时会留下差额。
+重复按整个周期认（M39-R7）：
+  - 一段读取之内：这里认（self.seen，含续读那一页里上一段已经读过的前半页），交给读取方一个 DupRow；计数由读取方读到这一行时才记
+    （fetch/site_crawler.py · _one_record）：这一页被翻出来了、读取方额度用完没读到的行不记，下一段重读时才记，续读跳回去重读的前半页
+    （续读位置以前的行，读取方丢掉）也不记，所以一对重复行不重复记、不漏记；
+  - 孪生行在周期的前面几段：读取方按库里查（_Reader.dup_in_cycle）：这个身份的现行版本各栏相同、而且是这个周期前面几段读到的，
+    记 1 行重复。上一周期存的旧版本不算。
+行序：站上的每一行都占一个位置（重复行交出 DupRow、认不出身份的行交出 None），续读位置的"第几条"就是它在整个列表里的真实行序，
+所以续读跳到的那一页正好是该读的那一页，不会因为前面并掉了几行而往前多读半页。
 入口网址可以带 “#…” 区分同一页面的不同页签，打开时去掉。
 """
 
@@ -31,7 +39,7 @@ from loguru import logger
 from fetch import transport
 from fetch.pagination import JsClickDriver, open_list_page
 from fetch.site_profiles import DEFAULT_HEADERS
-from store.record_models import make_uuid
+from store.record_models import DupRow, make_uuid
 
 PAGE_SIZE = "50"  # 分页控件里最大的每页条数，翻页次数少
 _WAIT_MS = 20000
@@ -51,7 +59,7 @@ class JsonListDriver(JsClickDriver):
         self.page_url = start_url.split("#", 1)[0]
         self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有；报 0 的空页签是 0，没报是 None）
         self.seen: dict[str, dict] = {}  # 这一段读过的行：身份 → 正文字段，认站上自己重复的行
-        self.dup_rows, self.dup_ids = 0, []  # 站上自己重复、并掉的行数和它们的受理号（回执 dup_rows、dup_ids）
+        self.dup_rows, self.dup_ids = 0, []  # 站上自己重复、并掉的行数和它们的受理号（回执 dup_rows、dup_ids）；读取方读到才记
 
     def iter_table_data(self, resume_at: int = 0):
         yield from self._stream(lambda emit: self._crawl(emit, resume_at))
@@ -88,6 +96,8 @@ class JsonListDriver(JsClickDriver):
                     return
                 data = self._act(page, api, lambda: self._pager(page, ".layui-laypage-limits select")
                                  .select_option(PAGE_SIZE))
+                self.total, self.last_page = _count(data.get("total")), self._read_last_page(page)  # 翻页器有上限就失败（pager_capped）
+                self._check_pager(size)
                 current = 1
                 skip_pages = resume_at // size
                 if skip_pages:
@@ -97,21 +107,26 @@ class JsonListDriver(JsClickDriver):
                         return
                 self.total = _count(data.get("total"))  # 没报总数就是 None，不当 0
                 logger.info(f"[列表数据] {self.start_url} 共 {self.total} 行，从第 {current} 页读")
-                while current <= self.max_pages:
-                    rows = data.get("records") or []
-                    if not rows:
-                        return
-                    if not emit([r for r in (self._record(row) for row in rows) if r]):
-                        return
-                    if current >= (data.get("pages") or 0) or current >= self.max_pages:
-                        return
-                    data = self._act(page, api, lambda: self._pager(
-                        page, self.site_cfg["pagination"]["next_btn_selector"]).click())
-                    if data.get("current") != current + 1:
-                        raise RuntimeError(f"翻页后列表数据页号不对：要第 {current + 1} 页，回的是 {data.get('current')}")
-                    current += 1
+                self._read_pages(emit, data, current, lambda: self._act(page, api, lambda: self._pager(
+                    page, self.site_cfg["pagination"]["next_btn_selector"]).click()))
             finally:
                 browser.close()
+
+    def _read_pages(self, emit, data, current, next_page) -> None:
+        """从第 current 页（data 是它的列表数据，页号从 1 数）起，翻一页交一页；next_page() 点“下一页”并回新一页的列表数据。
+        每一行占一个位置：交出的一批和站上这一页的行一一对应（重复行是 DupRow，认不出身份的行是 None）。"""
+        while current <= self.max_pages:
+            rows = data.get("records") or []
+            if not rows:
+                return
+            if not emit([self._record(row) for row in rows]):
+                return
+            if current >= (data.get("pages") or 0) or current >= self.max_pages:
+                return
+            data = next_page()
+            if data.get("current") != current + 1:
+                raise RuntimeError(f"翻页后列表数据页号不对：要第 {current + 1} 页，回的是 {data.get('current')}")
+            current += 1
 
     @staticmethod
     def _act(page, api, action) -> dict:
@@ -140,15 +155,14 @@ class JsonListDriver(JsClickDriver):
             raise RuntimeError(f"下拉框里没有这个选项：{value}")
         option.click()
 
-    def _record(self, row: dict) -> dict | None:
+    def _record(self, row: dict) -> dict | DupRow | None:
+        """一行 → 一条记录；站上自己重复的行是 DupRow（带受理号，计数由读取方读到它时记）；认不出身份的行是 None。"""
         key, title, date, fields = self.spec["row"](row)
         if not key:  # 没有受理号、也没有站上的内部编号：认不出是哪一条，不出记录，留下日志
             logger.warning(f"[列表数据] {self.start_url} 有一行认不出身份，没出记录：{json.dumps(row, ensure_ascii=False)[:300]}")
             return None
         if key in self.seen and self.seen[key] == fields:  # 站上自己重复的一行：各栏完全相同，并成一条
-            self.dup_rows += 1
-            self.dup_ids.append(fields.get("受理号") or key)
-            return None
+            return DupRow(fields.get("受理号") or key)
         if key in self.seen:
             logger.warning(f"[列表数据] {self.start_url} 身份 {key} 有两行内容不同，没并：{json.dumps(row, ensure_ascii=False)[:300]}")
         self.seen[key] = fields

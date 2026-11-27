@@ -3,6 +3,7 @@
 from fetch.extractors import cde_lists
 from fetch.json_list import JsonListDriver
 from fetch.site_profiles import SITE_PROFILES
+from store.record_models import DupRow
 
 
 def test_acceptance_row_keeps_raw_values_and_re_registration_numbers():
@@ -145,13 +146,13 @@ _ACCEPTANCE_URL = "https://www.cde.org.cn/main/xxgk/listpage/9f9c74c73e0f8f56a8b
 
 
 def test_dup_rows_two_identical_rows_make_one_record_and_are_counted():
-    """受理品种里同一受理号列了两遍、各栏完全相同（CXSS2600014）：并成一条，计数和受理号留在回执里。"""
+    """受理品种里同一受理号列了两遍、各栏完全相同（CXSS2600014）：并成一条，第二行是 DupRow（占一个位置、不出记录）；
+    计数和受理号由读取方读到这一行时记进回执（M39-R7：不再是驱动翻出这一页时就记，tests/test_dup_across_segments.py 验计数）。"""
     row = {"companys": "某药业", "createdate": "2026-02-03", "acceptidCODE": "e514", "acceptid": "CXSS2600014",
            "drgnamecn": "某片", "drugtype": "化药", "applytype": "新药", "ROW_ID": 1}
     driver = _driver("cde_xxgk", _ACCEPTANCE_URL)
     first, second = driver._record(row), driver._record({**row, "ROW_ID": 2})
-    assert first is not None and second is None
-    assert (driver.dup_rows, driver.dup_ids) == (1, ["CXSS2600014"])
+    assert first is not None and second == DupRow("CXSS2600014")
 
 
 def test_dup_rows_same_accept_no_with_different_content_is_not_merged_or_counted():

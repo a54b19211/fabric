@@ -13,6 +13,10 @@ CONFIG = {
         "https://www.cde.org.cn/main/xxgk/listpage/28a50ba4229862e29ebdf9765b5412ad",     # 信息公开 / 其他公开信息
     ],
     "max_pages": 200,
+    # 每页条数：读之前先用分页控件的“每页条数”下拉选 50（fetch.pagination 的 JsClickDriver，select_page_size），不选默认每页 10 条，翻页多五倍。
+    # 续读位置里的页码是按每页 50 条的页，所以读取时先选 50 再跳页。
+    "page_size": 50,  # 核过（11-27 真站：每页 50 条，工作动态共 3807 条、77 页）
+    "select_page_size": "50",
     # 分页控件上的“共 N 条”（fetch.pagination 读它，写进回执的 source_total）
     "total_selector": ".layui-laypage",
 

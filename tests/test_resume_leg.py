@@ -556,3 +556,38 @@ def test_resume_anchor_in_a_click_list_jumps_to_the_recorded_page_and_reads_from
     assert page.log == ["goto", "jump:6", "next"]  # 一次跳页；读完这一页的最后一条才点“下一页”
     after = json.loads(got["next_continuation"]["cursor"])
     assert (after["page"], after["row"], after["anchor"]) == (5, 2, anchor.replace("6-0", "6-1"))
+
+
+@pytest.fixture
+def openfda_five(monkeypatch):
+    """每页 5 条（额度 3 条的段会停在页中间）；地址里的 page=N 是页号，响应头 Link 指向下一页。"""
+    asked = []
+
+    def get(url, params=None, **kwargs):
+        full = str(httpx.URL(url).copy_merge_params(params)) if params else url
+        asked.append(full)
+        number = int(full.split("page=")[1].split("&")[0]) if "page=" in full else 1
+        headers = {"Link": f'<{BASE}?limit=100&sort=report_date%3Adesc&page={number + 1}>; rel="next"'}
+        body = {"meta": {"results": {"total": 9999}}, "results": [record(number * 10 + k) for k in range(5)]}
+        return httpx.Response(200, json=body, headers=headers, request=httpx.Request("GET", full))
+
+    monkeypatch.setattr(_openfda_base.transport, "get", get)
+    return asked
+
+
+def test_resume_openfda_small_budget_legs_skip_the_rows_of_the_page_already_read(openfda_five):
+    """额度比一页小：续读取记下的那一页，按 row 跳过本页已读完的前几条，从下一条读起；每段位置前进、读到的是不同的行。"""
+    request, ids, cursors = None, [], []
+    for _ in range(4):
+        got = read_fda(request, records=3)
+        assert got["error"] is None and len(got["records"]) == 3 and got["list_requests"] <= 2
+        ids += [item.source_record_id for item in got["records"]]
+        cursors.append(got["next_continuation"]["cursor"])
+        request = FetchContinuation(**got["next_continuation"])
+    assert len(set(ids)) == 12 and len(set(cursors)) == 4  # 没有重读，位置每段都不同
+    assert json.loads(cursors[0])["row"] == 3 and json.loads(cursors[1])["row"] == 1
+
+
+def test_resume_openfda_row_zero_still_reads_from_the_page_head(openfda):
+    got = read_fda(cursor(i=9, nx=f"{BASE}?limit=100&sort=report_date%3Adesc&page=3", row=0))
+    assert [item.source_record_id for item in got["records"]] and len(got["records"]) == 3
