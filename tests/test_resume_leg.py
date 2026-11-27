@@ -205,6 +205,9 @@ class _Browser:
                  ".layui-laypage .layui-laypage-btn": lambda: [_Button(self._jump)] if self.with_skip else []}
         return table.get(selector, lambda: [])()
 
+    def evaluate(self, script, arg):  # 条目元素（站点配置 entry_selector）：每个链接一个条目，链接样式都认识（M39-R9）
+        return [{"m": [link.href], "l": [link.href]} for link in (_Link(self.number, row) for row in range(2))]
+
     def query_selector(self, selector):
         return _Button(self._go)
 

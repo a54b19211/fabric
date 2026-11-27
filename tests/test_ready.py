@@ -576,6 +576,7 @@ def test_page_size_is_selected_before_the_jump_to_the_recorded_page(monkeypatch)
     monkeypatch.setitem(sys.modules, "playwright", types.ModuleType("playwright"))
     monkeypatch.setitem(sys.modules, "playwright.sync_api", module)
     driver = JsClickDriver("cde", SITE_PROFILES["cde"], "https://www.cde.org.cn/main/news/listpage/x")
+    driver.site_cfg = {k: v for k, v in SITE_PROFILES["cde"].items() if k != "entry_selector"}  # 没写条目选择器的老办法（写了的见 test_entry_destinations.py）
     monkeypatch.setattr(JsClickDriver, "_open", lambda self, pw: order.append("open"))
     monkeypatch.setattr(JsClickDriver, "_read_total", lambda self, pw: order.append("total") or 3807)
     monkeypatch.setattr(JsClickDriver, "_select_page_size", lambda self, pw, sel: order.append("select_page_size"))
@@ -720,6 +721,39 @@ def test_first_page_rows_of_a_click_list_counts_the_entry_elements_not_only_the_
     monkeypatch.setattr(JsClickDriver, "_select_page_size", lambda self, pw, sel: None)
     monkeypatch.setattr(JsClickDriver, "_read_last_page", staticmethod(lambda pw: 3))
     driver = JsClickDriver("cde", SITE_PROFILES["cde"], "https://www.cde.org.cn/main/policy/listpage/x")
+    driver.site_cfg = {k: v for k, v in SITE_PROFILES["cde"].items() if k != "entry_selector"}  # 没写条目选择器的老办法（写了的见 test_entry_destinations.py）
     driver.wait_sel = wait_selector
     urls = list(driver.iter_detail_urls())
     assert len(urls) == 44 and driver.first_page_rows == expected  # 交出的链接数不变，只有 first_page_rows 的来源变了
+
+
+# ---- R4 的门只认必采整档的结果（must_only，11-27 补）---------------------------------------------------------------------
+
+
+def test_gate_must_only_results_of_a_watch_or_another_tier_that_are_true_do_not_open_it_without_a_must_file(gate):
+    """只有 --watch 或别的档的结果是 true、没有必采整档的结果：拒绝。"""
+    put(gate, "ready-20261128-0900-watch-fda-press.json", tier="watch:fda-press", ok=True)
+    put(gate, "ready-20261128-0901-should.json", tier="should", ok=True)
+    put(gate, "ready-20261128-0902-may.json", tier="may", ok=True)
+    assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) == {"error": "not_ready"}
+
+
+def test_gate_must_only_a_true_must_file_stays_open_after_a_newer_false_watch_file(gate):
+    """必采整档是 true、之后又有一份 --watch 的 false：放行（单个入口的结果关不上整道门）。"""
+    put(gate, "ready-20261127-0900.json", ok=True)
+    put(gate, "ready-20261128-0900-watch-cde-work.json", tier="watch:cde-work", ok=False)
+    put(gate, "ready-20261128-0901-should.json", tier="should", ok=False)
+    assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) is None
+
+
+def test_gate_must_only_the_latest_is_by_the_time_in_the_file_name_not_by_the_modified_time(gate):
+    """"最近"按文件名里的时间：名字里时间最晚的那份必采结果是 false，哪怕它的修改时间比另一份旧（文件拷贝过，修改时间就变了）；
+    认哪一档只看文件里的 summary.tier，不看文件名（名字里写着 should 的文件，里面 tier 是 must，照认）。"""
+    import os
+
+    put(gate, "ready-20261128-0900.json", ok=False)
+    put(gate, "ready-20261127-0900.json", ok=True)
+    os.utime(gate / "ready-20261128-0900.json", (1_000_000_000, 1_000_000_000))  # 名字里时间最晚的那份，修改时间最旧
+    assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) == {"error": "not_ready"}
+    put(gate, "ready-20261129-0900-should.json", tier="must", ok=True)  # 档位看文件里的，不看名字
+    assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) is None

@@ -22,6 +22,9 @@ CONFIG = {
 
     # ── 列表页解析 ──
     "wait_selector": "div.news_item",
+    # 条目元素：列表上的每个条目都要有去处（存了、跳过、读不到，M39-R9）。条目里有认识的链接就读；没有认识的：别站的链接记跳过，本站但
+    # 链接样式不认识的、条目里找不到链接的记读不到（整栏都采，没有“不采的子栏”）
+    "entry_selector": "div.news_item",
     # 新闻中心的条目链到 viewInfoCommon，图片新闻链到 /main/newspic/view/（详情页是同一种正文区）；政策法规的条目链到
     # /main/policy/view/…（还有 regulatview、zcjdview），有的条目直接链到药监局、市场监管总局的网站，不是本站页面，不取
     "list_item_selector": ("div.news_item a[href*='viewInfoCommon'], div.news_item a[href^='/main/newspic/view/'], "

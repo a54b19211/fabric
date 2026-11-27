@@ -468,7 +468,7 @@ REPORTED = ("complete", "upstream_pagination_exhausted", "stop_reason", "request
             "truncated_intervals", "backfill", "count_drift", "resume_anchor_lost", "bottom_reached", "dup_ids")
 # 回执里的计数：读取结果有就记（0 和 {} 也记，"没读到" 和 "没有这项" 要分得开）。rows_listed：列表上走过的条数；
 # http_status：每种状态码各出现几次（连不上、超时记在 "error" 下）；first_page_rows：列表网页站点读第 1 页时，第 1 页列出的行数
-RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests", "dup_rows", "first_page_rows", "last_page")
+RECEIPT_COUNTS = ("rows_listed", "http_status", "list_requests", "dup_rows", "reread_rows", "first_page_rows", "last_page")
 
 
 def finish_fetch(run_id, attempt, batch):

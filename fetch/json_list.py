@@ -26,6 +26,11 @@
     （续读位置以前的行，读取方丢掉）也不记，所以一对重复行不重复记、不漏记；
   - 孪生行在周期的前面几段：读取方按库里查（_Reader.dup_in_cycle）：这个身份的现行版本各栏相同、而且是这个周期前面几段读到的，
     记 1 行重复。上一周期存的旧版本不算。
+列表在读的中途动了（M39-R7 补）：翻页和续读都按行序走，站上在前面加了 k 行，后面的行整体往后挪 k 行，下一次取页会把刚读过的 k 行再读一遍。
+这种重读不是站上重复的行，要靠站上总数认：这一次取页的总数比上一次取页多 k，从这次取页后要读的第一行起，连续碰到的"已读过、各栏相同"的行，
+最多 k 行交出 ReRead（移动重读），不交 DupRow；一页不够 k 行的接着算下一页；碰到第一条没读过的行就不再算。读取方读到 ReRead 才记
+reread_rows。一段之内（两次取页都在这一段里）在这里认；跨段的（上一段最后一次取页的总数记在续读位置里，这一段的第一次取页和它比）
+由读取方按库里查（_Reader.reread_in_cycle）。总数没变或变少的，都照上面的重复判法。
 行序：站上的每一行都占一个位置（重复行交出 DupRow、认不出身份的行交出 None），续读位置的"第几条"就是它在整个列表里的真实行序，
 所以续读跳到的那一页正好是该读的那一页，不会因为前面并掉了几行而往前多读半页。
 入口网址可以带 “#…” 区分同一页面的不同页签，打开时去掉。
@@ -39,7 +44,7 @@ from loguru import logger
 from fetch import transport
 from fetch.pagination import JsClickDriver, open_list_page
 from fetch.site_profiles import DEFAULT_HEADERS
-from store.record_models import DupRow, make_uuid
+from store.record_models import DupRow, ReRead, make_uuid
 
 PAGE_SIZE = "50"  # 分页控件里最大的每页条数，翻页次数少
 _WAIT_MS = 20000
@@ -60,6 +65,10 @@ class JsonListDriver(JsClickDriver):
         self.total = None  # 站上总行数：页面要回的列表数据自己报的 total（读到第一页后才有；报 0 的空页签是 0，没报是 None）
         self.seen: dict[str, dict] = {}  # 这一段读过的行：身份 → 正文字段，认站上自己重复的行
         self.dup_rows, self.dup_ids = 0, []  # 站上自己重复、并掉的行数和它们的受理号（回执 dup_rows、dup_ids）；读取方读到才记
+        self.reread_rows = 0  # 列表中途动了、翻页多读了一遍的行数（回执 reread_rows，M39-R7）；读取方读到才记
+        # 站上总数：这一段读到的第一页的、最后一次取页的（续读位置记它，下一段第一次取页和它比）；一段之内两次取页之间总数多 k，
+        # 下一页开头的 k 行内"已读过、各栏相同"的是移动重读（reread_left：这一块里还剩几行可以算）
+        self.start_total, self.last_total, self.reread_left = None, None, 0
 
     def iter_table_data(self, resume_at: int = 0):
         yield from self._stream(lambda emit: self._crawl(emit, resume_at))
@@ -103,14 +112,28 @@ class JsonListDriver(JsClickDriver):
                 if skip_pages:
                     current = skip_pages + 1
                     data = self._act(page, api, lambda: self._jump(page, current))
-                    if not emit([None] * (skip_pages * size)):  # 前面的行：读取方按位置丢掉，只给占位
-                        return
-                self.total = _count(data.get("total"))  # 没报总数就是 None，不当 0
+                self._begin(data)  # 这一段读的第一页：记总数（M39-R7 移动重读要它）
+                if skip_pages and not emit([None] * (skip_pages * size)):  # 前面的行：读取方按位置丢掉，只给占位
+                    return
                 logger.info(f"[列表数据] {self.start_url} 共 {self.total} 行，从第 {current} 页读")
                 self._read_pages(emit, data, current, lambda: self._act(page, api, lambda: self._pager(
                     page, self.site_cfg["pagination"]["next_btn_selector"]).click()))
             finally:
                 browser.close()
+
+    def _begin(self, data) -> None:
+        """这一段要读的第一页的列表数据到手了：站上总数（没报就是 None，不当 0）；它也是移动重读比较的起点。"""
+        self.total = self.start_total = self.last_total = _count(data.get("total"))
+
+    def _note_total(self, data) -> None:
+        """又取了一页：总数比上一次取页多 k（k 大于 0），这一页开头的 k 行算移动重读的候选（一页不够 k 行的，接着算下一页，所以累加）；
+        总数没变或变少的不动。"""
+        total = _count(data.get("total"))
+        if total is None:
+            return
+        if self.last_total is not None and total > self.last_total:
+            self.reread_left += total - self.last_total
+        self.last_total = total
 
     def _read_pages(self, emit, data, current, next_page) -> None:
         """从第 current 页（data 是它的列表数据，页号从 1 数）起，翻一页交一页；next_page() 点“下一页”并回新一页的列表数据。
@@ -126,6 +149,7 @@ class JsonListDriver(JsClickDriver):
             data = next_page()
             if data.get("current") != current + 1:
                 raise RuntimeError(f"翻页后列表数据页号不对：要第 {current + 1} 页，回的是 {data.get('current')}")
+            self._note_total(data)  # 总数比上一次取页多了：这一页开头的几行可能是刚读过的（移动重读）
             current += 1
 
     @staticmethod
@@ -155,12 +179,19 @@ class JsonListDriver(JsClickDriver):
             raise RuntimeError(f"下拉框里没有这个选项：{value}")
         option.click()
 
-    def _record(self, row: dict) -> dict | DupRow | None:
-        """一行 → 一条记录；站上自己重复的行是 DupRow（带受理号，计数由读取方读到它时记）；认不出身份的行是 None。"""
+    def _record(self, row: dict) -> dict | DupRow | ReRead | None:
+        """一行 → 一条记录；站上自己重复的行是 DupRow（带受理号，计数由读取方读到它时记）；列表中途动了、翻页多读的一遍是 ReRead
+        （移动重读，不算重复行）；认不出身份的行是 None。"""
         key, title, date, fields = self.spec["row"](row)
         if not key:  # 没有受理号、也没有站上的内部编号：认不出是哪一条，不出记录，留下日志
             logger.warning(f"[列表数据] {self.start_url} 有一行认不出身份，没出记录：{json.dumps(row, ensure_ascii=False)[:300]}")
+            self.reread_left = 0
             return None
+        if self.reread_left > 0:  # 总数多了 k：从这一页起连续碰到的"已读过、各栏相同"的行，最多 k 行是移动重读
+            if key in self.seen and self.seen[key] == fields:
+                self.reread_left -= 1
+                return ReRead(fields.get("受理号") or key, self.reread_left)
+            self.reread_left = 0  # 碰到第一条没读过的行：不再算，后面的照原来的判法
         if key in self.seen and self.seen[key] == fields:  # 站上自己重复的一行：各栏完全相同，并成一条
             return DupRow(fields.get("受理号") or key)
         if key in self.seen:

@@ -23,7 +23,14 @@ from clean.excel_parser import _rows_to_markdown
 from fetch import transport
 from fetch.site_profiles import DEFAULT_HEADERS, SITE_PROFILES
 from fetch.web_client import fetch_page
-from store.record_models import FabricError, make_uuid
+from store.record_models import EntrySkipped, FabricError, ItemUnreadable, make_uuid
+
+
+def same_site(url_pattern: str, url: str) -> bool:
+    """url 的主机是站点主机（站点配置里 url_pattern 的主机部分，如 "fda.gov/news-events/..." 取 "fda.gov"）或它的子域。"""
+    host = (url_pattern or "").split("/")[0].lower()
+    name = (urlparse(url).hostname or "").lower()
+    return bool(name) and (name == host or name.endswith("." + host))
 
 
 def open_list_page(pw_page, url: str, timeout: int = 30000) -> None:
@@ -104,18 +111,21 @@ class BasePaginationDriver(ABC):
                 return
             yield from urls
 
-    def _dated_rows(self, page) -> list[tuple[str, str]]:
-        """列表的每一行：(详情页链接, 行里写的日期 YYYY-MM-DD，没有为空)。站点配置 list_row_selector 选行。"""
+    def _dated_rows(self, page) -> list[tuple]:
+        """列表的每一行：(详情页链接, 行里写的日期 YYYY-MM-DD，没有为空)。站点配置 list_row_selector 选行。每一行都有去处（M39-R9）：
+        有链接的交出链接（别站的、不采的子栏由读取方记跳过）；这一页上第二次出现的同一个网址交出 EntrySkipped（duplicate_article）；
+        行里找不到链接的交出 ItemUnreadable（no_link，读不到，不算跳过），不许在这里悄悄丢掉。"""
         rows, seen = [], set()
-        for row in page.css(self.site_cfg["list_row_selector"]):
+        for number, row in enumerate(page.css(self.site_cfg["list_row_selector"])):
             links = [a for a in row.css("a") if a.attrib.get("href")]
             if not links:
+                rows.append((ItemUnreadable(f"{self.start_url}#第{(self.page or 0) + 1}页第{number + 1}条", "no_link"), ""))
                 continue
             full = urljoin(self.start_url, links[0].attrib["href"])
             found = re.search(r"\d{4}-\d{2}-\d{2}", row.get_all_text(strip=True) or "")
-            if full not in seen:
-                seen.add(full)
-                rows.append((full, found.group(0) if found else ""))
+            day = found.group(0) if found else ""
+            rows.append((EntrySkipped(full, "duplicate_article") if full in seen else full, day))
+            seen.add(full)
         return rows
 
     @abstractmethod
@@ -425,19 +435,13 @@ class JsClickDriver(BasePaginationDriver):
                 while page_count < self.max_pages:
                     logger.info(f"[列表页 {page_count + 1}] 当前URL: {pw_page.url}")
 
-                    hrefs = []
-                    for a in pw_page.query_selector_all(item_link_selector):
-                        href = a.get_attribute("href") or ""
-                        if href and href not in hrefs:
-                            hrefs.append(href)
-
-                    page_urls = [(origin + h if h.startswith("/") else h) for h in hrefs]
+                    page_urls = self._page_links(pw_page, item_link_selector, origin, page_count)
                     logger.info(f"  提取到 {len(page_urls)} 条详情页链接")
                     if not page_urls:  # 这一页一条都没有：列表到头了（或页面改版），不再翻
                         break
                     self.page = page_count
-                    if self._pages_listed == 0:  # 第 1 页的行数数列表条目元素（wait_selector，含链到别站的），不数匹配 list_item_selector 的链接
-                        self._first_page_entries = len(pw_page.query_selector_all(self.wait_sel)) if self.wait_sel else None
+                    if self._pages_listed == 0:  # 第 1 页的行数数列表条目元素（条目选择器 / wait_selector，含链到别站的），不数匹配 list_item_selector 的链接
+                        self._first_page_entries = self._count_entries(pw_page)
                     if not emit(page_urls):  # 调用方读满了，不再翻
                         break
 
@@ -463,6 +467,58 @@ class JsClickDriver(BasePaginationDriver):
                         ctx.close()
                 finally:
                     browser.close()
+
+    _ENTRIES_JS = """([entry, link]) => [...document.querySelectorAll(entry)].map(e => ({
+        m: [...e.querySelectorAll(link)].map(a => a.getAttribute('href') || ''),
+        l: [...e.querySelectorAll('a[href]')].map(a => a.getAttribute('href') || '')}))"""
+
+    def _page_links(self, pw_page, link_selector: str, origin: str, page_count: int) -> list:
+        """这一页交给读取方的条目：配了条目选择器的站点每个条目都有去处（_page_entries）；没配的（或页面上一个条目元素都没有）
+        只取匹配 list_item_selector 的链接（同一个网址只交一次）。"""
+        items = self._page_entries(pw_page, link_selector, page_count)
+        if items is not None:
+            return items
+        hrefs = []
+        for a in pw_page.query_selector_all(link_selector):
+            href = a.get_attribute("href") or ""
+            if href and href not in hrefs:
+                hrefs.append(href)
+        return [(origin + h if h.startswith("/") else h) for h in hrefs]
+
+    def _count_entries(self, pw_page):
+        """第 1 页列了几个条目：配了条目选择器的数它选出来的元素；没配的数 wait_selector 选的条目元素（含链到别站的）；都没有是 None。"""
+        selector = self.site_cfg.get("entry_selector") or self.wait_sel
+        return (len(pw_page.query_selector_all(selector)) or None) if selector else None
+
+    def _page_entries(self, pw_page, link_selector: str, page_count: int):
+        """列表上的每个条目都要有去处（M39-R9）：站点配置 entry_selector（条目元素，cde 是 div.news_item，cde_zdyz 是表格的行）选出这一页
+        的条目，每个条目交出一项：
+          条目里有链接样式认识的（匹配 list_item_selector）：交出网址，读取方去读；这一页上第二次出现的同一个网址交出 EntrySkipped（duplicate_article）；
+          没有认识的、有别的链接：主机不是本站的，交出网址（读取方记 off_site_link 跳过，不打开）；本站的是链接样式不认识，交出
+            ItemUnreadable（unknown_link_style，读不到，占容差，不算跳过）；
+          条目里一个链接都没有：交出 ItemUnreadable（no_link，读不到）。
+        这一页上一个条目元素都没有（页面改版、没配）返回 None，调用方照老办法只取匹配的链接。"""
+        if not self.site_cfg.get("entry_selector"):
+            return None
+        found = pw_page.evaluate(self._ENTRIES_JS, [self.site_cfg["entry_selector"], link_selector])
+        if not found:
+            return None
+        items, seen = [], set()
+        for number, entry in enumerate(found):
+            matched = list(dict.fromkeys(href for href in entry["m"] if href))  # 同一个条目里同一个网址的几个链接（标题、"更多"）算一个
+            if matched:
+                for href in matched:
+                    url = urljoin(self.start_url, href)
+                    items.append(EntrySkipped(url, "duplicate_article") if url in seen else url)
+                    seen.add(url)
+                continue
+            links = [href for href in entry["l"] if href and not href.startswith(("#", "javascript:"))]
+            if not links:
+                items.append(ItemUnreadable(f"{self.start_url}#第{page_count + 1}页第{number + 1}条", "no_link"))
+                continue
+            url = urljoin(self.start_url, links[0])
+            items.append(url if not same_site(self.site_cfg.get("url_pattern"), url) else ItemUnreadable(url, "unknown_link_style"))
+        return items
 
     def _select_page_size(self, pw_page, link_selector: str) -> None:
         """站点配置 select_page_size（如 cde 的 "50"）：先用分页控件的“每页条数”下拉（.layui-laypage-limits select）选这个数，

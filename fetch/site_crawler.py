@@ -49,10 +49,20 @@ from fetch import transport
 from fetch.catalog import SITE_SOURCES, spec  # noqa: F401  SITE_SOURCES 供调用方使用
 from fetch.extractors.text_tools import remove_extra_whitespace
 from fetch.page_parser import route_webpage
-from fetch.pagination import make_driver
+from fetch.pagination import make_driver, same_site
 from fetch.web_client import download_pdf, fetch_page
 from fetch.windows import GROUP_LIMIT
-from store.record_models import ArchiveRecord, DupRow, FabricError, GroupStart, ItemUnreadable, make_uuid, source_time
+from store.record_models import (
+    ArchiveRecord,
+    DupRow,
+    EntrySkipped,
+    FabricError,
+    GroupStart,
+    ItemUnreadable,
+    ReRead,
+    make_uuid,
+    source_time,
+)
 
 OPENFDA_PREFIX = "https://api.fda.gov/"  # 续读位置里的接口地址只许是这个站点的
 WEB_SCHEMA = "datafabric.web_capture.v1"
@@ -211,9 +221,7 @@ def _sha256_file(path: str) -> tuple[str, int]:
 
 def _on_site(site, url) -> bool:
     """url 的主机是站点主机（站点配置里 url_pattern 的主机部分，如 "fda.gov/news-events/..." 取 "fda.gov"）或它的子域。"""
-    host = (SITE_PROFILES[site].get("url_pattern") or "").split("/")[0].lower()
-    name = (urlparse(url).hostname or "").lower()
-    return bool(name) and (name == host or name.endswith("." + host))
+    return same_site(SITE_PROFILES[site].get("url_pattern"), url)
 
 
 def _record(record_id, data) -> ArchiveRecord:
@@ -274,6 +282,10 @@ class _Reader:
         self.listed_any = False  # 列表上有没有出现过条目（一条都没有是 list_empty）
         self.seen_base = 0  # 这一段交出的第一行在整个列表里的序号
         self.articles, self.article_key = set(), self.profile.get("article_key")  # 一篇一条记录：这一段见过的文章编号
+        # 列表数据直读：列表中途动了、翻页多读一遍的行（移动重读，M39-R7）。moved_left：这一段开头还有几行可以算跨段的移动重读
+        # （续读位置里记的上一段最后一次取页的总数 tot 和这一段第一次取页的总数比，加上上一段没用完的 mv）；None 是这一段还没读到任何一行。
+        # rr_left：一段之内认出的那一块里还剩几行（读取方读到 ReRead 记下），都记进续读位置，下一段接着算
+        self.moved_left, self.rr_left = None, 0
 
     def add(self, record, at=None):
         """一个版本占一个名额（at：填回先占的位置）。"""
@@ -298,6 +310,45 @@ class _Reader:
         只在读取方真读到这一行时记：续读位置以前的行（上一段读过的）丢掉了，不走到这里。"""
         self.driver.dup_rows += 1
         self.driver.dup_ids.append(ident)
+
+    def note_reread(self, parsed) -> None:
+        """列表数据直读：读到了一行移动重读（驱动在一段之内认出的 ReRead）：记进 reread_rows，不算重复行；这一块里还剩几行记下来。"""
+        self.driver.reread_rows += 1
+        self.rr_left = parsed.left
+
+    def _json_list_cycle(self):
+        """列表数据直读站点、又有周期开始的时间：返回这一周期开始的时间；不是、或没有（ops/read_leg.py 读一段）是 None，不查库。"""
+        since = self.request.cycle_started_at
+        if since is None or self.driver is None or self.profile.get("source_type") != "json_list":
+            return None
+        return since
+
+    def moved_start(self) -> None:
+        """这一段读到第一行时调一次：开头有几行可以算跨段的移动重读（M39-R7）。站上总数在上一段最后一次取页（续读位置里的 tot）和这一段
+        第一次取页之间多了 k（k 大于 0），续读位置以后的 k 行是刚读过的；加上上一段没用完的（mv）。总数没变或变少的是 0。"""
+        if self.moved_left is not None:
+            return
+        tot, carry = _cursor_moved(self.request)
+        start = getattr(self.driver, "start_total", None)
+        self.moved_left = carry + (start - tot if tot is not None and start is not None and start > tot else 0)
+
+    def reread_in_cycle(self, parsed) -> bool:
+        """这一行是不是跨段的移动重读（M39-R7）：开头的 moved_left 行内，这一行在这个周期的前面几段已经读到过（同一身份、各栏相同，
+        库里查，和 dup_in_cycle 同一个 _earlier_in_cycle）就是；记进 reread_rows，不算重复行，不再存，名额减 1。第一条不是的，后面就都不算了。"""
+        since = self._json_list_cycle()
+        if since is None:
+            self.moved_left = 0
+            return False
+        if self.moved_left <= 0:
+            return False
+        fields = (parsed.get("structured_data") or {}).get("fields")
+        cursor = self.request.continuation.cursor if self.request.continuation else None
+        if fields and _earlier_in_cycle(self.site, parsed["uuid"], fields, self.request.query, since, cursor):
+            self.moved_left -= 1
+            self.driver.reread_rows += 1
+            return True
+        self.moved_left = 0
+        return False
 
     def dup_in_cycle(self, parsed) -> bool:
         """列表数据直读的站点（json_list）：这一行在这个周期的前面几段已经读到过（同一身份、各栏相同）——站上自己重复的行，
@@ -591,6 +642,34 @@ def _cursor_extra(request) -> dict:
     return extra
 
 
+def _cursor_moved(request) -> tuple[int | None, int]:
+    """续读位置里列表数据直读的两项（M39-R7）：tot 是上一段最后一次取页时站上的总数，mv 是上一段没用完的移动重读名额；没有（老格式、
+    第一段）是 (None, 0)。"""
+    if not request.continuation:
+        return None, 0
+    try:
+        value = json.loads(request.continuation.cursor)
+        out = []
+        for key in ("tot", "mv"):
+            number = value.get(key)
+            if number is not None and (isinstance(number, bool) or not isinstance(number, int) or number < 0):
+                raise ValueError(key)
+            out.append(number)
+    except (ValueError, TypeError, AttributeError):
+        raise FabricError("invalid_cursor", "续读位置无效") from None
+    return out[0], out[1] or 0
+
+
+def _moved_position(reader) -> dict:
+    """续读位置里列表数据直读的两项（M39-R7）：tot＝这一段最后一次取页时站上的总数，mv＝移动重读还没用完的名额（跨段的没用完的加上
+    一段之内认出的那一块里还剩的）。这一段一行都没读到的，原样带上一段的（总数的变化要留给下一段比）。"""
+    tot, carry = _cursor_moved(reader.request)
+    if reader.moved_left is not None:  # 这一段读到过行
+        last = getattr(reader.driver, "last_total", None)
+        tot, carry = (tot if last is None else last), reader.moved_left + reader.rr_left
+    return {**({"tot": tot} if tot is not None else {}), **({"mv": carry} if carry else {})}
+
+
 def _read_named(request, reader, start):
     """query=by_url / stored_attachments：父项就是请求里的记录号，按顺序读。"""
     start_i, start_a, start_recorded = start[:3]
@@ -660,13 +739,21 @@ def _one_record(reader, parsed, raw, attachments, by_group) -> bool:
     attachments：(前几个附件上一段读过了, 这一条的版本要不要占名额)。"""
     skip_attachments, record_page = attachments
     try:
+        if hasattr(reader.driver, "reread_rows"):  # 列表数据直读：这一段读到第一行时，算开头有几行可以是跨段的移动重读
+            reader.moved_start()
         if parsed is None:  # 列表数据直读：认不出身份的行不出记录，只占一个位置（续读位置按真实行序数）
             return False
         if isinstance(parsed, DupRow):  # 站上重复的行（一段之内认出的）：读到这一行才记 1 行重复，不出记录
             reader.note_dup(parsed.id)
             return False
+        if isinstance(parsed, ReRead):  # 列表中途动了、翻页多读的一遍（一段之内认出的）：记 reread_rows，不算重复行，不出记录
+            reader.note_reread(parsed)
+            return False
+        reader.rr_left = 0
         if isinstance(parsed, ItemUnreadable):  # 读不到：不存版本，记下，接着读下一条
             reader.skip(parsed)
+        elif reader.reread_in_cycle(parsed):  # 跨段的移动重读：不算重复行，不再存（M39-R7）
+            return False
         elif reader.dup_in_cycle(parsed):  # 周期里前面几段读到过这一行：站上重复的行，记 1 行重复，不再存（M39-R7）
             return False
         else:
@@ -732,7 +819,7 @@ def _rows_replayed(reader, request, start_i):
     with closing(driver.iter_detail_urls()) as urls:  # 读满不再要，浏览器就收工，不再翻下一页
         for n, (page, row, url) in enumerate(_page_rows(reader, driver, urls)):
             if n < start_i:
-                if reader.article_key and reader.article_key(url):
+                if isinstance(url, str) and reader.article_key and reader.article_key(url):
                     reader.articles.add(reader.article_key(url))
                 continue
             yield page, row, url, n == start_i
@@ -764,7 +851,7 @@ def _rows_after_anchor(reader, request, extra, start_i):
             for found_page, row, url in rows:
                 if found_page != probe:
                     break  # 这一页读完了，没有锚
-                if url == anchor:
+                if _entry_url(url) == anchor:
                     reader.seen_base = start_i
                     reader.anchor_url, reader.anchor_page, reader.anchor_row = anchor, probe, row + 1
                     reader.anchor_pu = getattr(driver, "page_url", None)
@@ -788,6 +875,11 @@ def _rows(reader, request, start):
     return _rows_from_page_head(reader, request, extra, start[0])
 
 
+def _entry_url(item) -> str:
+    """列表上一个条目的网址：驱动交出的是网址，或（M39-R9）读不到的条目 ItemUnreadable、不必打开的条目 EntrySkipped——它们都带网址。"""
+    return item if isinstance(item, str) else item.url
+
+
 def _row_done(reader, seen, page, row, url):
     """列表上这一行读完了（读到的、读不到的、跳过的都算）：续读位置的锚记成它。"""
     reader.position, reader.row = seen + 1, row + 1  # 下一页列表要在这之后才取，停在那里就从下一项接
@@ -806,12 +898,16 @@ def _read_detail_pages(request, reader, start):
     column = (reader.profile.get("list_filters") or {}).get(request.query)
     reader.rows_listed, seen = 0, None
     with closing(_rows(reader, request, start)) as rows:
-        for page_now, row_now, url, first in rows:
+        for page_now, row_now, item, first in rows:
             seen = reader.seen_base if seen is None else seen + 1
-            reason = _row_reason(reader, url, column)
+            url = _entry_url(item)
             reader.position, reader.list_page, reader.row, reader.started = seen, page_now, row_now, True
             reader.page_url = getattr(reader.driver, "page_url", None)
-            if reason:
+            if isinstance(item, ItemUnreadable):  # 本站的条目、链接样式不认识或找不到链接（M39-R9）：读不到，占容差，不算跳过
+                reader.skip(item)
+            elif isinstance(item, EntrySkipped):  # 驱动认出的、不必打开的条目（同一页上第二次出现的网址）：跳过
+                reader.skipped.append({"url": item.url, "reason": item.reason})
+            elif reason := _row_reason(reader, url, column):  # 别站的链接、不采的子栏、同一篇文章第二次出现：跳过，逐条记网址和原因
                 reader.skipped.append({"url": url, "reason": reason})
             else:
                 _read_row(reader, url, (start_a if first else 0, not (first and start_recorded)))
@@ -886,7 +982,8 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
     if resume and error is None:
         next_continuation = {
             "cursor": json.dumps({"i": resume[0], "a": resume[1], "p": int(resume[2]), **({"g": reader.group} if reader.group else {}),
-                                  **_page_position(reader)}),
+                                  **_page_position(reader),
+                                  **(_moved_position(reader) if hasattr(reader.driver, "reread_rows") else {})}),
             "read_count": reader.group or resume[0],  # 读到第几组 / 第几条
         }
     return {
@@ -907,6 +1004,8 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         # 列表数据直读：站上自己重复、并成一条的行（M38-R2）；别的读法没有这两项
         **({"dup_rows": reader.driver.dup_rows, "dup_ids": reader.driver.dup_ids}
            if hasattr(reader.driver, "dup_rows") else {}),
+        # 列表在读的中途动了（站上总数变多），翻页多读了一遍的行（移动重读，M39-R7）：不算重复行；只有列表数据直读有这一项
+        **({"reread_rows": reader.driver.reread_rows} if hasattr(reader.driver, "reread_rows") else {}),
         **({"resume_anchor_lost": True} if reader.anchor_lost else {}),
         "count_drift": None,
         "next_continuation": next_continuation,

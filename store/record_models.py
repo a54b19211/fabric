@@ -50,6 +50,23 @@ class DupRow(NamedTuple):
     id: str
 
 
+class ReRead(NamedTuple):
+    """列表数据直读（fetch/json_list.py）里，列表在读的中途动了、翻页多读了一遍的行（移动重读，M39-R7）：站上总数比上一次取页多 k，
+    后面的行整体往后挪 k 行，这一页开头就是刚读过的 k 行。占列表里的一个位置，不出记录，不算重复行；
+    fetch/site_crawler.py 的读取方读到这一行时才记进回执的 reread_rows。left 是这一块里还剩几行可以算移动重读（不含这一行）。"""
+
+    id: str
+    left: int
+
+
+class EntrySkipped(NamedTuple):
+    """列表网页站点的翻页驱动交出的、不必打开的条目（M39-R9）：同一页上第二次出现的同一个网址。
+    fetch/site_crawler.py 记进回执的 skipped_items（网址 + 原因），算走过的一行（rows_listed）。"""
+
+    url: str
+    reason: str
+
+
 def make_uuid(identifier: str) -> str:
     """URL、文件路径或"来源:记录键"的确定性 UUID5：同一个标识永远得到同一个 UUID。"""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, identifier))
