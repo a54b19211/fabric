@@ -102,6 +102,8 @@ def _key(watch):
     data = watch.model_dump(mode="json")
     data["request"].pop("known_stop")
     data["request"].pop("cycle_started_at")  # M39-R7 加的请求字段：不进键，不然每个计划都成了新 watch、旧状态丢了
+    data["request"].pop("page_size")  # M39-R12 补漏的请求字段：同上
+    data["request"].pop("fill")
     return "source-watch:" + sha256(canonical(data))
 
 
@@ -254,7 +256,8 @@ def _reconcile(watch, state, now):
         stored = reconcile.stored_counts(conn, [(watch.id, source, entry)])[watch.id]
     state["reconciled"] = {"at": now.isoformat(), "rows_listed": tally.get("rows_listed"), "stored": stored,
                            "skipped": tally.get("skipped", 0), "unread": tally.get("unread", 0),
-                           "dup_rows": tally.get("dup_rows", 0)}
+                           "dup_rows": tally.get("dup_rows", 0), "reread_rows": tally.get("reread_rows", 0),
+                           "attachment_timeouts": tally.get("attachment_timeouts", 0), "pager_overlaps": tally.get("pager_overlaps", 0)}
 
 
 def _enough(watch, state):

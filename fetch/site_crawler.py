@@ -282,7 +282,10 @@ class _Reader:
         self.listed_any = False  # 列表上有没有出现过条目（一条都没有是 list_empty）
         self.seen_base = 0  # 这一段交出的第一行在整个列表里的序号
         self.articles, self.article_key = set(), self.profile.get("article_key")  # 一篇一条记录：这一段见过的文章编号
-        self.urls = set()  # 没有文章编号的站点：这一段读过的详情页网址（同一个网址第二次出现是 duplicate_article）
+        # 没有文章编号的站点：这一段见过的列表条目网址 → 第一次出现在列表第几页（从 0 数）。再出现：同一页里是站上真列了两遍
+        # （duplicate_article，跳过）；跨页是翻页重叠或列表中途动了（pager_overlap，不算跳过，不平账，记进 overlaps；M39-R9、R12）
+        self.urls, self.overlaps = {}, []
+        self.fill_known = 0  # --fill 补漏：库里已有这个入口的现行记录、不读正文只记数的行数（M39-R12）
         # 列表数据直读：列表中途动了、翻页多读一遍的行（移动重读，M39-R7）。moved_left：这一段开头还有几行可以算跨段的移动重读
         # （续读位置里记的上一段最后一次取页的总数 tot 和这一段第一次取页的总数比，加上上一段没用完的 mv）；None 是这一段还没读到任何一行。
         # rr_left：一段之内认出的那一块里还剩几行（读取方读到 ReRead 记下），都记进续读位置，下一段接着算
@@ -422,15 +425,25 @@ class _Reader:
         self.coverage.append({"parent_record_id": parent_id, **entry})
         return entry
 
-    def attachments(self, links, parent_id, cookies, discovered, skip, parent=None):
+    def attachments(self, links, parent_id, cookies, discovered, skip, parent=None, retry=False):
         """下载一个父项的附件（前 skip 个上一轮读过了，跳过）。预算在中途用完：后面的记成 not_attempted，
-        抛 _Resume，续读位置指向下一个要读的附件。"""
+        抛 _Resume，续读位置指向下一个要读的附件。
+        retry：这一段是从这个父项的附件接着读的（页面版本上一段已存，续读位置停在 skip 这个附件上）。这一段第一个要下的附件
+        是上一段中途没下完的那个，这一次整段时间都归它：到截止还没完成，记成附件缺口（attachment_timeout，M39-R10），续读位置越过它，
+        后面的照常往下走（时间已用完，下一个会立刻停，续读位置从下一个附件起）。一个附件在一个周期里最多下两次。"""
         for position, link in enumerate(links):
             if position < skip:
                 continue
+            sent = transport.SENT["bytes"]
             try:
                 self.attachment(link, parent_id, cookies, discovered, parent)
             except transport.Stop as stop:
+                if retry and position == skip and stop.reason == "deadline":
+                    self.coverage.append({"parent_record_id": parent_id, "url": _kept_url(link), "text": (link or {}).get("text", ""),
+                                          "status": "attachment_timeout", "bytes": transport.SENT["bytes"] - sent,
+                                          "record_id": attachment_record_id(parent_id, _name(link))})
+                    logger.warning("附件到点没下完，记成缺口（attachment_timeout）：{}，已下 {} 字节", _kept_url(link), transport.SENT["bytes"] - sent)
+                    continue
                 for later in links[position:]:
                     self.coverage.append({"parent_record_id": parent_id, "url": _kept_url(later),
                                           "status": "not_attempted",
@@ -464,7 +477,7 @@ class _Reader:
             if self.budget.known(record):  # 增量读取：已存且没变，附件也是上一轮存的，不再下载
                 return
         self.attachments(links, record_id, None, "site_record", skip_attachments,
-                         _parent_context(self.profile, parsed))
+                         _parent_context(self.profile, parsed), retry=not record_page)
 
     def page(self, url, skip_attachments=0, record_page=True):
         """读一个详情页和它的附件。skip_attachments：续读时这一页前面已读过的附件数；record_page=False：
@@ -518,7 +531,8 @@ class _Reader:
             self.unread_in_a_row = 0
             if self.budget.known(record):  # 增量读取：已存且没变，附件也是上一轮存的，不再下载
                 return
-        self.attachments(links, url, cookies, "detail_page", skip_attachments, _parent_context(cfg, parsed))
+        self.attachments(links, url, cookies, "detail_page", skip_attachments, _parent_context(cfg, parsed),
+                         retry=not record_page)
 
     def continuation(self, url, page, parsed):
         """多页文章（站点配置有 continuation_links / continuation_extractor，如 NMPA“共3页”）：逐页抓子页，
@@ -776,10 +790,19 @@ def _row_reason(reader, url, column):
         return "outside_column"
     if key:
         return "duplicate_article" if _duplicate_article(reader.site, url, key, reader.articles) else None
-    if url in reader.urls:  # 没有文章编号的站点（cde 等）：同一个网址在这一段里第二次出现（站上把同一篇列了两遍，如两页交界处）
-        return "duplicate_article"
-    reader.urls.add(url)
     return None
+
+
+def _seen_again(reader, url, page) -> str | None:
+    """没有文章编号的站点（cde 等）：这个网址在这一段里见过吗（M39-R9）。第一次见：记下它在哪一页，返回 None。再见：同一页里是站上
+    真把它列了两遍，返回 duplicate_article（算跳过）；跨页是翻页重叠或列表中途动了，返回 pager_overlap（不算跳过，不拿来平账）。
+    别站的条目也一样（跨页再出现不许记两次跳过）。有文章编号的站点按编号认（_row_reason），这里不管。"""
+    if reader.article_key:
+        return None
+    if url not in reader.urls:
+        reader.urls[url] = page
+        return None
+    return "duplicate_article" if reader.urls[url] == page else "pager_overlap"
 
 
 def _read_row(reader, url, attachments):
@@ -810,6 +833,8 @@ def _page_rows(reader, driver, urls):
 def _driver_at(reader, request, page, pu=None):
     """这个列表的翻页驱动，直接从第 page 页读起（不取它前面的页）；这种驱动做不到直接取那一页，就返回 None。"""
     driver = reader.driver = make_driver(reader.site, reader.profile, request.query)
+    if request.page_size:  # 补漏：这一轮换了每页条数（续读的段也照请求里的来，M39-R12）
+        driver.size_override = request.page_size
     if page and not (hasattr(driver, "resume_at") and driver.resume_at(page, pu)):
         return None
     return driver
@@ -891,6 +916,42 @@ def _row_done(reader, seen, page, row, url):
     reader.rows_listed += 1
 
 
+def _list_row(reader, request, item, url, column, attachments, page_now) -> None:
+    """列表上的一个条目的去处（M39-R9、R12）：读不到（本站链接样式不认识、找不到链接）；跳过（驱动认出的同页重复、别站、不采的子栏、
+    同一页里再出现）；跨页再出现（pager_overlap：不读，不算跳过，记进 overlaps，不拿来平账）；补漏时库里已有的（只记数）；其余读。"""
+    if isinstance(item, ItemUnreadable):
+        reader.skip(item)
+        return
+    if isinstance(item, EntrySkipped):
+        reader.skipped.append({"url": item.url, "reason": item.reason})
+        return
+    again = _seen_again(reader, url, page_now)
+    if again == "pager_overlap":
+        shown = None if page_now is None else page_now + 1
+        first = reader.urls[url]
+        reader.overlaps.append({"url": url, "page": shown, "first_page": None if first is None else first + 1})
+    elif again or (reason := _row_reason(reader, url, column)):
+        reader.skipped.append({"url": url, "reason": again or reason})
+    elif request.fill and _stored_page(reader.site, url, request.query):
+        reader.fill_known += 1
+    else:
+        _read_row(reader, url, attachments)
+
+
+def _stored_page(site, url, entry) -> bool:
+    """库里已经有这个入口的这个页面的现行记录（补漏时不读正文，只记数；M39-R12）。没配资料库（单元测试）是 False。只读、有界。"""
+    engine = _fabric_reader()
+    if engine is None:
+        return False
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout='10s'"))
+        return conn.execute(text(
+            "SELECT 1 FROM fabric_versions WHERE source_id = :s AND NOT is_demo AND source_record_id = :u AND replaced_by IS NULL "
+            "AND COALESCE(payload->>'entry', payload->>'source_url') = :q LIMIT 1"), {"s": site, "u": url, "q": entry}).first() is not None
+
+
 def _read_detail_pages(request, reader, start):
     """列表网页站点：父项是列表入口通向的各个详情页。续读位置带锚时，直接取记下的那一页、在页里找到锚、从它的下一条读起，
     不取前面的列表页（_rows_after_anchor）。"""
@@ -901,20 +962,15 @@ def _read_detail_pages(request, reader, start):
         raise FabricError("invalid_cursor", "续读位置无效")
     column = (reader.profile.get("list_filters") or {}).get(request.query)
     reader.rows_listed, seen = 0, None
+    if reader.resume["anchor"] and not start_recorded and not start_a and not reader.article_key:
+        reader.urls[reader.resume["anchor"]] = reader.resume["page"]  # 续读：上一段最后读到的那一条，它上一次在哪一页（M39-R9）
     with closing(_rows(reader, request, start)) as rows:
         for page_now, row_now, item, first in rows:
             seen = reader.seen_base if seen is None else seen + 1
             url = _entry_url(item)
             reader.position, reader.list_page, reader.row, reader.started = seen, page_now, row_now, True
             reader.page_url = getattr(reader.driver, "page_url", None)
-            if isinstance(item, ItemUnreadable):  # 本站的条目、链接样式不认识或找不到链接（M39-R9）：读不到，占容差，不算跳过
-                reader.skip(item)
-            elif isinstance(item, EntrySkipped):  # 驱动认出的、不必打开的条目（同一页上第二次出现的网址）：跳过
-                reader.skipped.append({"url": item.url, "reason": item.reason})
-            elif reason := _row_reason(reader, url, column):  # 别站的链接、不采的子栏、同一篇文章第二次出现：跳过，逐条记网址和原因
-                reader.skipped.append({"url": url, "reason": reason})
-            else:
-                _read_row(reader, url, (start_a if first else 0, not (first and start_recorded)))
+            _list_row(reader, request, item, url, column, (start_a if first else 0, not (first and start_recorded)), page_now)
             _row_done(reader, seen, page_now, row_now, url)
     if not reader.listed_any:
         raise FabricError("list_empty", LIST_EMPTY)
@@ -1015,6 +1071,9 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "next_continuation": next_continuation,
         "attachment_coverage": reader.coverage,
         "unread_items": reader.unread,
+        # 跨页再出现的条目（翻页重叠或列表中途动了，M39-R9、R12）：网址、这一次在第几页、上一次在第几页；补漏时库里已有、没读正文的行数
+        "pager_overlaps": getattr(reader, "overlaps", []),
+        "fill_known": getattr(reader, "fill_known", 0) if getattr(request, "fill", False) else None,
         "skipped_items": reader.skipped,
     }
 

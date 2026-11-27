@@ -18,6 +18,8 @@ from fetch.catalog import WATCHES
 _CURRENT = ("NOT is_demo AND replaced_by IS NULL AND position('#attachment' in source_record_id) = 0")
 _SEGMENT = "source_id = :s AND NOT is_demo AND request_payload->>'query' = :q AND state IN ('completed', 'partial')"
 _COUNT = "CASE WHEN jsonb_typeof(coverage->'{}') = 'array' THEN jsonb_array_length(coverage->'{}') ELSE 0 END"
+_TIMEOUTS = ("CASE WHEN jsonb_typeof(coverage->'attachment_coverage') = 'array' THEN (SELECT count(*) FROM "
+             "jsonb_array_elements(coverage->'attachment_coverage') e WHERE e->>'status' = 'attachment_timeout') ELSE 0 END")
 _NUMBER = "CASE WHEN coverage->>'{}' ~ '^[0-9]+$' THEN (coverage->>'{}')::bigint END"
 
 
@@ -48,7 +50,7 @@ def stored_counts(conn, watches: list[tuple[str, str, str]]) -> dict[str, int]:
 
 def cycle_tally(conn, source_id: str, query: str, until) -> dict | None:
     """最近一个读到底的周期（读到底的那一段在 until 之前开始）里各段回执之和：
-    {"segments", "rows_listed", "skipped", "unread", "dup_rows"}；rows_listed 在这个周期的各段回执里一个都没有是 None
+    {"segments", "rows_listed", "skipped", "unread", "dup_rows", "reread_rows", "attachment_timeouts", "pager_overlaps"}（后三个只看不算，M39-R11）；rows_listed 在这个周期的各段回执里一个都没有是 None
     （回执还没记它）；找不到这个周期的运行是 None。
     周期从它最近一次没有续读位置的成功一段算起，到 until（读到底的时刻）为止；失败的一段不算（重读时换了新任务）。"""
     args = {"s": source_id, "q": query, "u": until}
@@ -60,7 +62,10 @@ def cycle_tally(conn, source_id: str, query: str, until) -> dict | None:
         f"SELECT count(*) AS segments, sum({_NUMBER.format('rows_listed', 'rows_listed')}) AS rows_listed, "
         f"coalesce(sum({_COUNT.format('skipped_items', 'skipped_items')}), 0) AS skipped, "
         f"coalesce(sum({_COUNT.format('unread_items', 'unread_items')}), 0) AS unread, "
-        f"coalesce(sum({_NUMBER.format('dup_rows', 'dup_rows')}), 0) AS dup_rows FROM fabric_runs "
+        f"coalesce(sum({_NUMBER.format('dup_rows', 'dup_rows')}), 0) AS dup_rows, "
+        f"coalesce(sum({_NUMBER.format('reread_rows', 'reread_rows')}), 0) AS reread_rows, "
+        f"coalesce(sum({_COUNT.format('pager_overlaps', 'pager_overlaps')}), 0) AS pager_overlaps, "
+        f"coalesce(sum({_TIMEOUTS}), 0) AS attachment_timeouts FROM fabric_runs "
         f"WHERE {_SEGMENT} AND created_at BETWEEN :f AND :u"), {**args, "f": first}).mappings().one()
     return {name: (None if row[name] is None else int(row[name])) for name in
-            ("segments", "rows_listed", "skipped", "unread", "dup_rows")}
+            ("segments", "rows_listed", "skipped", "unread", "dup_rows", "reread_rows", "attachment_timeouts", "pager_overlaps")}

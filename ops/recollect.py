@@ -6,6 +6,7 @@
 怎么跑（仓库根目录，一定经 scripts/fabric.sh，用服务的环境；这个命令会写库，库名要显式给）：
   FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py cde-ftjpz
   FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py nmpa-zhqyi --max-segments 2
+  FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py cde-policy --fill      补漏（M39-R12）：读到底后对账不平，换别的每页条数再翻
 先决条件：
   - 环境变量 FABRIC_DB 必须显式给（fabric 或 fabric_check，并且就是 DATAFABRIC_DATABASE_URL 指向的库），否则最后一行
     {"error": "FABRIC_DB_required"}、退出码 2，什么请求都不发（检查在导入业务模块、连库之前）。
@@ -204,6 +205,90 @@ def drive(watch: dict, max_segments: int) -> dict:
             "http_status": http_status_total(source_id, since), "error": error}
 
 
+def fill_supported(watch: dict) -> bool:
+    """补漏只对点击翻页、页面上有"每页条数"控件、配了条目选择器的列表网页入口（cde 的四个入口和 cde_zdyz；M39-R12）。"""
+    from fetch.site_profiles import SITE_PROFILES
+
+    profile = SITE_PROFILES.get(watch["request"]["source_id"], {})
+    return (profile.get("pagination", {}).get("type") == "js_click" and bool(profile.get("page_sizes"))
+            and bool(profile.get("entry_selector")) and profile.get("source_type") != "json_list")
+
+
+def balanced(row: dict) -> bool:
+    """对账平了：站上总数等于存了的加跳过的加读不到的，一条不差（M39-R12 拿它当"读全了"的证明；跨页再出现的行不在里面）。"""
+    site = row.get("site_total")
+    return site is not None and site == (row.get("stored") or 0) + (row.get("skipped") or 0) + (row.get("unread") or 0)
+
+
+def fill_sizes(profile: dict) -> list[int]:
+    """补漏依次试的每页条数：控件里别的档，从大到小（不含平常读的那一档）。"""
+    return [size for size in sorted(profile["page_sizes"], reverse=True) if size != profile.get("page_size")]
+
+
+def fill_pass(watch: dict, size: int) -> dict:
+    """用这个每页条数把列表从头到底翻一遍，算一个新周期：库里已有这个入口现行记录的行不读正文、只记数，没有的照常读、照常存。
+    返回 {"page_size", "known", "new", "pager_overlaps"}；这一档触发 pager_capped（翻页器翻不到最后一页）的跳过，记 skipped。"""
+    from sqlalchemy import text
+
+    from fetch import source_refresh
+    from store import records
+
+    request = {**watch["request"], "page_size": size, "fill": True}
+    plan_watch = {**watch, "request": request}
+    plan = source_refresh.SourceWatch.model_validate(plan_watch)
+    key = source_refresh._key(plan)
+    with records.fabric_engine().begin() as conn:  # 整份读：不在已存的上停（known_stop 0）
+        reset = "state - 'request' - 'segments' - 'retry' - 'fail_streak' - 'active_run_id' - 'error' || CAST('{\"read_all\": true}' AS jsonb)"
+        conn.execute(text("UPDATE fabric_source_watches SET state = " + reset + " WHERE watch_key = :k"), {"k": key})
+        since = conn.execute(text("SELECT clock_timestamp()")).scalar()
+    before = stored_count(plan.request.source_id)
+    result = drive(plan_watch, 0)
+    if result["state"] != "idle":
+        if "pager_capped" in (result.get("error") or ""):
+            return {"page_size": size, "skipped": "pager_capped", "error": result["error"]}
+        return {"page_size": size, "skipped": "failed", "error": result["error"]}
+    with records.fabric_engine().begin() as conn:
+        known, overlaps = conn.execute(text(
+            "SELECT coalesce(sum((coverage->>'fill_known')::int), 0), coalesce(sum(jsonb_array_length(coalesce(coverage->'pager_overlaps', '[]'))), 0) "
+            "FROM fabric_runs WHERE source_id = :s AND request_payload->>'query' = :q AND created_at >= :t AND state IN ('completed', 'partial')"),
+            {"s": plan.request.source_id, "q": plan.request.query, "t": since}).one()
+    return {"page_size": size, "known": int(known), "new": stored_count(plan.request.source_id) - before, "pager_overlaps": int(overlaps)}
+
+
+def fill(watch: dict) -> tuple[dict, int]:
+    """补漏 ops/recollect.py <watch_id> --fill（M39-R12）。返回（最后一行，退出码）。
+    不支持的入口、没读到过底的：{"error": "fill_unsupported"}；已经平了：不发请求，fill 是空的；有着落的比站上总数多（站上撤了条目，
+    不是漏）：不发请求，balanced 记 false；不平：依次换别的每页条数，各翻一遍，平了就停；试完还不平：balanced false，退出码 1。"""
+    from fetch import coverage, source_refresh
+    from fetch.site_profiles import SITE_PROFILES
+
+    plan = source_refresh.SourceWatch.model_validate(watch)
+    state = read_state(source_refresh._key(plan))
+    if not fill_supported(watch) or not state.get("bottom_reached_at"):
+        return {"error": "fill_unsupported", "watch_id": watch["id"]}, 2
+    row = coverage.row_of(watch["id"])
+    if balanced(row):
+        return {"watch_id": watch["id"], "fill": [], "balanced": True}, 0
+    if (row["stored"] or 0) + (row["skipped"] or 0) + (row["unread"] or 0) > (row["site_total"] or 0):
+        return {"watch_id": watch["id"], "fill": [], "balanced": False, "note": "有着落的比站上总数多（站上撤了条目），补漏不管"}, 1
+    tried = []
+    for size in fill_sizes(SITE_PROFILES[watch["request"]["source_id"]]):
+        tried.append(fill_pass(watch, size))
+        if balanced(coverage.row_of(watch["id"])):
+            return {"watch_id": watch["id"], "fill": tried, "balanced": True}, 0
+    return {"watch_id": watch["id"], "fill": tried, "balanced": False}, 1
+
+
+def plan_refusal(watch_ids, by_id) -> tuple[dict, int] | None:
+    from fetch import plates
+
+    unknown = [name for name in watch_ids if name not in by_id]
+    if unknown:
+        return {"error": "unknown_watch", "watch_ids": unknown}, 2
+    off = [name for name in watch_ids if plates.tier_of(name) == "off"]
+    return ({"error": "off_tier_watch", "watch_ids": off}, 2) if off else None
+
+
 def finish(data, code: int) -> int:
     say(data)
     return code
@@ -219,20 +304,16 @@ def main(argv=None) -> int:
     parser =argparse.ArgumentParser(description="按计划重采（经 scripts/fabric.sh run，FABRIC_DB 必须显式给）")
     parser.add_argument("watch_ids", nargs="+", help="fetch/catalog.py · WATCHES 里的计划 id")
     parser.add_argument("--max-segments", type=int, default=0, help="每个计划最多读几段就停，状态记 stopped（默认读完）")
+    parser.add_argument("--fill", action="store_true", help="补漏（M39-R12）：读到过底的点击翻页入口，对账不平时换别的每页条数再翻，只读库里没有的")
     args = parser.parse_args(argv)
 
     from fetch.catalog import WATCHES
     from ops.preflight import check_watches
 
     by_id = {watch["id"]: watch for watch in WATCHES}
-    unknown = [name for name in args.watch_ids if name not in by_id]
-    if unknown:
-        return finish({"error": "unknown_watch", "watch_ids": unknown}, 2)
-    from fetch import plates
-
-    off = [name for name in args.watch_ids if plates.tier_of(name) == "off"]  # 清单里是不采的：不连库、不发请求
-    if off:
-        return finish({"error": "off_tier_watch", "watch_ids": off}, 2)
+    refused = plan_refusal(args.watch_ids, by_id)  # 不认识的计划、清单里是 off（不采）的：不连库、不发请求
+    if refused:
+        return finish(*refused)
     bad = [row for row in check_watches() if not row["ok"]]
     if bad:
         for row in bad:
@@ -243,6 +324,11 @@ def main(argv=None) -> int:
     from fetch import source_refresh
 
     source_refresh.fetch_job.enqueue_fetch = inline_job
+    if args.fill:  # 补漏：一次一个计划（M39-R12）
+        if len(args.watch_ids) != 1:
+            return finish({"error": "fill_one_watch_at_a_time"}, 2)
+        last, code = fill(by_id[args.watch_ids[0]])
+        return finish(last, code)
     results = []
     for watch_id in args.watch_ids:
         try:

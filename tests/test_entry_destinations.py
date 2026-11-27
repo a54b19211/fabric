@@ -1,6 +1,7 @@
 """M39-R9：列表上的每个条目都要有去处。存了；跳过（别站链接、不采的子栏、同一篇第二次出现，逐条记网址和原因）；读不到（本站但链接样式
 不认识、条目里找不到链接，逐条记网址和原因，占容差，不许算跳过）。三种都算进 rows_listed。不联网：浏览器页面、详情页读取都换成替身。"""
 
+import json
 from types import SimpleNamespace
 
 from test_site_crawler import fake_web, pages_of  # noqa: F401  同一套详情页替身
@@ -9,7 +10,7 @@ from fetch import site_crawler
 from fetch.pagination import BasePaginationDriver, JsClickDriver, UrlPatternDriver
 from fetch.site_crawler import read_site
 from fetch.site_profiles import SITE_PROFILES
-from store.record_models import EntrySkipped, FetchRequest, ItemUnreadable
+from store.record_models import EntrySkipped, FetchContinuation, FetchRequest, ItemUnreadable
 
 POLICY = "https://www.cde.org.cn/main/policy/listpage/9f9c74c73e0f8f56a8bfbc646055026d"
 OWN = "https://www.cde.org.cn/main/policy/view/aaa"
@@ -149,3 +150,83 @@ def test_external_skipped_the_same_url_listed_twice_on_a_site_without_article_nu
     got = read_site(FetchRequest(source_id="cde", query=POLICY, max_records=100))
     assert pages_of(got) == [OWN] and got["rows_listed"] == 3
     assert got["skipped_items"] == [{"url": OWN, "reason": "duplicate_article"}, {"url": OTHER_SITE, "reason": "off_site_link"}]
+
+
+# ---- 同一个网址再出现：同一页里是站上真列了两遍，跨页是翻页重叠（M39-R9 改、R12；pager_overlap） ---------------------------------------
+
+
+class Paged:
+    """翻页驱动替身：每页交一批条目，交之前把 page（从 0 数）记成这一页。"""
+
+    total = 3
+
+    def __init__(self, *pages):
+        self.pages, self.page = pages, None
+
+    def iter_detail_urls(self):
+        for number, urls in enumerate(self.pages):
+            self.page = number
+            yield from urls
+
+
+def read_paged(monkeypatch, *pages, **kwargs):
+    monkeypatch.setattr(site_crawler, "make_driver", lambda site, profile, url: Paged(*pages))
+    return read_site(FetchRequest(source_id="cde", query=POLICY, max_records=100, **kwargs))
+
+
+def test_pager_overlap_a_repeat_on_the_same_page_is_duplicate_article_and_not_an_overlap(fake_web, monkeypatch):
+    got = read_paged(monkeypatch, [OWN, OWN, OTHER_SITE])
+    assert pages_of(got) == [OWN] and got["rows_listed"] == 3
+    assert got["skipped_items"] == [{"url": OWN, "reason": "duplicate_article"}, {"url": OTHER_SITE, "reason": "off_site_link"}]
+    assert got["pager_overlaps"] == []
+
+
+def test_pager_overlap_a_repeat_on_another_page_is_an_overlap_not_a_skip_and_is_not_read_twice(fake_web, monkeypatch):
+    """跨页再出现：不是重复文章，是翻页重叠。不读第二遍，不算跳过（不拿来平账），记进 pager_overlaps（网址、这一次在第几页、上一次在第几页），
+    照样算进 rows_listed。"""
+    second = "https://www.cde.org.cn/main/policy/view/ccc"
+    got = read_paged(monkeypatch, [OWN], [OWN, second])
+    assert pages_of(got) == [OWN, second] and got["rows_listed"] == 3
+    assert got["skipped_items"] == [] and got["unread_items"] == []
+    assert got["pager_overlaps"] == [{"url": OWN, "page": 2, "first_page": 1}]
+
+
+def test_pager_overlap_an_off_site_entry_on_two_pages_is_skipped_once_and_the_second_is_an_overlap(fake_web, monkeypatch):
+    got = read_paged(monkeypatch, [OTHER_SITE], [OTHER_SITE, OWN])
+    assert got["skipped_items"] == [{"url": OTHER_SITE, "reason": "off_site_link"}]  # 不许记两次跳过
+    assert got["pager_overlaps"] == [{"url": OTHER_SITE, "page": 2, "first_page": 1}] and got["rows_listed"] == 3
+    assert pages_of(got) == [OWN]
+
+
+class Resumable(Paged):
+    """能直接取记下的那一页的翻页驱动替身（resume_at）：续读不从第 1 页重放。"""
+
+    start = 0
+
+    def resume_at(self, page, pu=None):
+        self.start = page
+        return True
+
+    def iter_detail_urls(self):
+        for number in range(self.start, len(self.pages)):
+            self.page = number
+            yield from self.pages[number]
+
+
+def resume_paged(monkeypatch, pages, **position):
+    monkeypatch.setattr(site_crawler, "make_driver", lambda site, profile, url: Resumable(*pages))
+    cursor = json.dumps({"a": 0, "p": 0, **position})
+    request = FetchRequest(source_id="cde", query=POLICY, max_records=100,
+                           continuation=FetchContinuation(cursor=cursor, read_count=position["i"]))
+    return read_site(request)
+
+
+def test_pager_overlap_after_a_resume_the_anchor_url_again_is_judged_by_the_page_it_was_last_on(fake_web, monkeypatch):
+    """续读后再碰到上一段最后读到的那一条的网址：它上一次在上一页的，是跨页（pager_overlap）；在同一页的，是同页（duplicate_article）。"""
+    first, last = "https://www.cde.org.cn/main/policy/view/first", "https://www.cde.org.cn/main/policy/view/last"
+    got = resume_paged(monkeypatch, [[first, OWN], [OWN, last]], i=2, page=0, row=2, anchor=OWN)  # 锚在第 1 页，下一页开头又是它
+    assert got["pager_overlaps"] == [{"url": OWN, "page": 2, "first_page": 1}] and got["skipped_items"] == []
+    assert pages_of(got) == [last]
+    got = resume_paged(monkeypatch, [[first], [OWN, OWN, last]], i=2, page=1, row=1, anchor=OWN)  # 锚在第 2 页，紧接着同一页又列了一遍
+    assert got["skipped_items"] == [{"url": OWN, "reason": "duplicate_article"}] and got["pager_overlaps"] == []
+    assert pages_of(got) == [last]

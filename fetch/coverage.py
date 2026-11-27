@@ -1,7 +1,8 @@
 """按入口对账表（M35-R4）：每个定时计划一行，站上多少、库里多少、差多少。只读、现算、不落表。
 ops/coverage.py（命令行）和 GET /api/fabric/collection/coverage 都调这里的 table()，没有第二份算法。
 
-一行 {watch_id, tier, state, site_total, stored, dup_rows, skipped, unread, gap, bottom_reached_at, last_success_at, verdict}：
+一行 {watch_id, tier, state, site_total, stored, dup_rows, skipped, unread, gap, reread_rows, attachment_timeouts, pager_overlaps,
+  bottom_reached_at, last_success_at, verdict}（后三个数只看不算，不进 gap；M39-R11）：
   site_total  total_from 是 site：计划状态里记的站上总数（state.source_total）；是 api：只有 official=True 时现调官方接口数一次，
               否则为空；是 pages：读到底时记下的 state.reconciled.rows_listed；none 或没有清单项：空。
   stored      库里这个入口的现行记录数，不含附件（fetch/reconcile.py · stored_counts）；pages 类入口取 state.reconciled.stored。
@@ -28,9 +29,10 @@ def allowed_gap(tolerance, site_total) -> float:
     return tolerance * site_total if isinstance(tolerance, float) else tolerance
 
 
-def verdict(*, tier, state, stored, site_total, gap, bottom_reached_at, tolerance) -> str:
+def verdict(*, tier, state, stored, site_total, gap, bottom_reached_at, tolerance, overlap_unbalanced=False) -> str:
     """先后判：off（清单里是 off）→ failed（计划状态是 failed 或 blocked）→ not_read（库里一条没有、也没有计划状态）→
-    unknown（site_total 为空）→ ok（读到过底，且 gap 的绝对值不超过 tolerance）→ short（其余）。"""
+    unknown（site_total 为空）→ short（例外，M39-R11：这个周期有跨页再出现的行，站上总数又不等于存了的加跳过的加读不到的：翻页漏掉的条目
+    补得回来，不许拿容差抵）→ ok（读到过底，且 gap 的绝对值不超过 tolerance）→ short（其余）。"""
     if tier == "off":
         return "off"
     if state.get("state") in ("failed", "blocked"):
@@ -39,6 +41,8 @@ def verdict(*, tier, state, stored, site_total, gap, bottom_reached_at, toleranc
         return "not_read"
     if site_total is None:
         return "unknown"
+    if overlap_unbalanced:
+        return "short"
     if bottom_reached_at and abs(gap) <= allowed_gap(tolerance, site_total):
         return "ok"
     return "short"
@@ -58,12 +62,15 @@ def build_row(watch_id, plate, state, live_stored, tally, official_total=None) -
     dup_rows, skipped = counts.get("dup_rows"), counts.get("skipped")
     gap = None if site_total is None else site_total - stored - (dup_rows or 0) - (skipped or 0)
     bottom = state.get("bottom_reached_at")
+    extra = {name: (counts.get(name) or 0) if counts else None for name in ("reread_rows", "attachment_timeouts", "pager_overlaps")}
+    # 翻页漏条目的例外（R11）：有跨页再出现的行，站上总数又对不上「存了的 + 跳过 + 读不到」
+    unbalanced = bool(extra["pager_overlaps"]) and site_total is not None and site_total != stored + (skipped or 0) + (counts.get("unread") or 0)
     return {
         "watch_id": watch_id, "tier": plate.get("tier"), "state": state.get("state"), "site_total": site_total,
         "stored": stored, "dup_rows": dup_rows, "skipped": skipped, "unread": counts.get("unread"), "gap": gap,
-        "bottom_reached_at": bottom, "last_success_at": state.get("last_success_at"),
+        **extra, "bottom_reached_at": bottom, "last_success_at": state.get("last_success_at"),
         "verdict": verdict(tier=plate.get("tier"), state=state, stored=live_stored, site_total=site_total, gap=gap,
-                           bottom_reached_at=bottom, tolerance=plate.get("tolerance")),
+                           bottom_reached_at=bottom, tolerance=plate.get("tolerance"), overlap_unbalanced=unbalanced),
     }
 
 
@@ -132,3 +139,16 @@ def table(official: bool = False) -> tuple[list[dict], dict]:
                                           parse_timestamp(bottom)) if counted else None
             rows.append(build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id)))
     return rows, summary(rows)
+
+
+def row_of(watch_id: str) -> dict:
+    """一个计划的一行对账（和 table() 同一个算法，只算这一行；ops/recollect.py --fill 补漏前后用，M39-R12）。"""
+    watch = next(w for w in source_refresh.catalog_watches() if w.id == watch_id)
+    plate = plates.by_watch().get(watch_id)
+    with records.fabric_engine().begin() as conn:
+        state = _states(conn, [watch]).get(watch_id, {})
+        stored = reconcile.stored_counts(conn, [(watch.id, watch.request.source_id, watch.request.query)])[watch_id]
+        bottom = state.get("bottom_reached_at")
+        counted = bottom and (plate or {}).get("total_from") != "pages"
+        tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query, parse_timestamp(bottom)) if counted else None
+    return build_row(watch_id, plate, state, stored, tally)

@@ -255,6 +255,10 @@ class FetchRequest(BaseModel):
     # 定时刷新填：这一周期开始的时间（计划状态里的 cycle_started_at）。列表数据直读的站点靠它认"周期里第二次读到"的重复行（M39-R7）；
     # 不给（手动读一段）就只认一段之内的
     cycle_started_at: datetime | None = None
+    # 补漏（ops/recollect.py --fill，M39-R12）：这一轮换成控件里的这个每页条数读，库里已有这个入口现行记录的行不读正文、只记数；
+    # 不给就是平常的读法。不进计划的键（source_refresh._key），续读的段照请求里的这个数来，不照站点配置
+    page_size: int | None = Field(default=None, ge=1, le=200)
+    fill: bool = False
 
     @model_validator(mode="after")
     def fixed_scope(self):

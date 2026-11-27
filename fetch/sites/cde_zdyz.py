@@ -21,6 +21,7 @@ CONFIG = {
     "list_item_selector": "tbody a[href*='domesticinfopage']",
     # 条目元素：列表的一行（页面上还有别的表，这个是 layui 数据表的主体）；条目里没有认识的链接、没有链接的记读不到（M39-R9，整栏都采）
     "entry_selector": ".layui-table-body tbody tr",
+    "page_sizes": [10, 20, 30, 40, 50, 60, 70, 80, 90],  # 控件里的档（2026-11-27 实测 10 到 90），补漏（--fill，M39-R12）换档用；平常读的还是 10
 
     # ── 翻页配置 ──
     "pagination": {

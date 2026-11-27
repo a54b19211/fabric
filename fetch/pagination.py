@@ -69,6 +69,7 @@ class BasePaginationDriver(ABC):
         self._from_page, self._from_url = 0, None  # 续读：从第几页读起（resume_at 设）
 
     first_page_rows = None  # 第 1 页实际列出的行数（回执 first_page_rows）；这一次读取不是从第 1 页读起的是 None
+    size_override = None  # 补漏（M39-R12）：请求里给的每页条数，比站点配置优先；不给就照站点配置
     last_page = None  # 分页控件上显示的最后一页（回执 last_page）；取不到是 None
     _pages_listed = 0  # 这一次读取交出了几页（类属性给默认值：测试里绕过 __init__ 的替身驱动也能用）
     _first_page_entries = None  # 点击翻页的列表：第 1 页上列表条目元素的个数（站点配置有 wait_selector 才数；没有就数链接）
@@ -429,7 +430,7 @@ class JsClickDriver(BasePaginationDriver):
                 self.total = self._read_total(pw_page)
                 self._select_page_size(pw_page, item_link_selector)  # 站点配置 select_page_size：先选每页条数，再跳页（续读位置的页码按它算）
                 self.last_page = self._read_last_page(pw_page)
-                self._check_pager(self.site_cfg.get("page_size"))
+                self._check_pager(self.size_override or self.site_cfg.get("page_size"))
 
                 page_count = self._jump_to(pw_page, item_link_selector, self._from_page) if self._from_page else 0
                 while page_count < self.max_pages:
@@ -526,7 +527,7 @@ class JsClickDriver(BasePaginationDriver):
         和 fetch/json_list.py 选每页条数是同一个控件、同一个选择器。数的是列表条目元素（站点配置 wait_selector，如 cde 的 div.news_item），
         不是匹配 list_item_selector 的链接（有的条目链到别站，不匹配）；没有 wait_selector 才数链接。选前页面已经有 min(选定条数, 总数)
         条（总数不到一页）就不用等；选了以后条目数没到 min(选定条数, 总数) 就是没刷新，当失败。"""
-        size = self.site_cfg.get("select_page_size")
+        size = str(self.size_override) if self.size_override else self.site_cfg.get("select_page_size")
         if not size:
             return
         counted = self.wait_sel or link_selector

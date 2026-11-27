@@ -157,7 +157,7 @@ def test_a_pages_entry_records_reconciled_once_at_the_end_of_the_cycle_that_read
     assert "reconciled" not in state and cycle_db == []
     _segment_done(pages_watch(), state, {"upstream_pagination_exhausted": True, "stop_reason": "upstream_exhausted"}, NOW)
     assert state["reconciled"] == {"at": NOW.isoformat(), "rows_listed": 640, "stored": 630, "skipped": 7, "unread": 1,
-                                   "dup_rows": 0}
+                                   "dup_rows": 0, "reread_rows": 0, "attachment_timeouts": 0, "pager_overlaps": 0}
     assert cycle_db == [("nmpa", ENTRY, NOW)]
     kept = dict(state["reconciled"])
     later = cycle_state()
@@ -239,7 +239,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     rows, total = coverage.table()
     assert [r["watch_id"] for r in rows] == [w["id"] for w in catalog.WATCHES]
     assert list(rows[0]) == ["watch_id", "tier", "state", "site_total", "stored", "dup_rows", "skipped", "unread", "gap",
-                             "bottom_reached_at", "last_success_at", "verdict"]
+                             "reread_rows", "attachment_timeouts", "pager_overlaps", "bottom_reached_at", "last_success_at", "verdict"]
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
@@ -381,3 +381,30 @@ def test_the_plates_totals_after_the_ruling():
     items = plates.by_watch()
     assert items["fda-crl"]["total_from"] == "site"
     assert items["sec-8k"]["total_from"] == items["sec-filings"]["total_from"] == "none"
+
+
+# ——三个只看不算的数和翻页漏条目的判定例外（M39-R11，coverage_extra）——
+
+
+def test_coverage_extra_the_row_has_reread_rows_attachment_timeouts_and_pager_overlaps_and_they_do_not_move_gap():
+    tally = {"dup_rows": 0, "skipped": 6, "unread": 0, "reread_rows": 3, "attachment_timeouts": 2, "pager_overlaps": 0}
+    found = row(state={"source_total": 117}, stored=111, tally=tally)
+    assert (found["reread_rows"], found["attachment_timeouts"], found["pager_overlaps"]) == (3, 2, 0)
+    assert found["gap"] == 0 and found["verdict"] == "ok"  # 三个数都不进 gap、不改判定
+    missing = row(state={"source_total": 117}, stored=111, tally={"skipped": 6, "unread": 0})  # 回执里没有这些键的段按 0 算
+    assert (missing["reread_rows"], missing["attachment_timeouts"], missing["pager_overlaps"]) == (0, 0, 0)
+    never = row(state={"source_total": 117, "bottom_reached_at": None}, stored=111)  # 还没有读到底的周期（没有汇总）：三个数是空的
+    assert never["reread_rows"] is never["attachment_timeouts"] is never["pager_overlaps"] is None
+
+
+def test_coverage_extra_an_overlap_with_the_count_one_short_is_short_even_inside_the_tolerance_and_a_balanced_one_is_not():
+    plate = {"tier": "must", "total_from": "site", "tolerance": 2}
+    state = {"state": "idle", "source_total": 117, "bottom_reached_at": "2026-11-27T05:00:00+00:00"}
+    short = coverage.build_row("cde-policy", plate, state, 110, {"skipped": 6, "unread": 0, "pager_overlaps": 1})
+    assert short["gap"] == 1 and short["verdict"] == "short"  # 差 1 条，容差 2 也不许抵：翻页漏掉的是补得回来的
+    quiet = coverage.build_row("cde-policy", plate, state, 110, {"skipped": 6, "unread": 0, "pager_overlaps": 0})
+    assert quiet["verdict"] == "ok"  # 没有跨页再出现：差 1 条仍在容差里
+    balanced = coverage.build_row("cde-policy", plate, state, 111, {"skipped": 6, "unread": 0, "pager_overlaps": 5})
+    assert balanced["verdict"] == "ok"  # 等式成立的，跨页再出现再多也照常判
+    dead_link = coverage.build_row("cde-policy", plate, state, 110, {"skipped": 6, "unread": 1, "pager_overlaps": 3})
+    assert dead_link["verdict"] == "ok"  # 存了的加跳过的加读不到的等于站上总数：读不到的算着落，照常判
