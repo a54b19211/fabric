@@ -3,6 +3,7 @@
 名字里带 gate / not_ready 的是 R4 的门；dup_across_segments 的用例在 tests/test_dup_across_segments.py。"""
 
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -55,10 +56,12 @@ def reads(monkeypatch):
 # ---- 头 ----------------------------------------------------------------------------------------------------------
 
 
-def test_head_failed_stops_the_entry_and_the_row_has_the_nine_keys(reads):
+def test_head_failed_stops_the_entry_and_the_row_has_the_nine_keys_and_the_three_lists(reads):
     reads.queue = [leg(adopted=0, state="failed", error={"code": "source_read_failed", "message": "x"}, requests=2)]
     row = ready.check_entry(watch_of("cde-policy"))
-    assert list(row) == ["watch_id", "head", "deep", "again", "requests", "http_status", "seconds", "ok", "error"]
+    assert list(row) == ["watch_id", "head", "deep", "again", "requests", "http_status", "seconds", "ok", "error",
+                         "head_attachment_gaps", "again_new_records", "again_changed"]  # 后三个是清单（M39-R2），没有就是空的
+    assert (row["head_attachment_gaps"], row["again_new_records"], row["again_changed"]) == ([], [], [])
     assert (row["head"], row["deep"], row["again"], row["ok"]) == (False, False, False, False)
     assert row["error"] == "head_failed: source_read_failed" and row["requests"] == 2 and len(reads.seen) == 1
     assert row["http_status"] == {"200": 2}
@@ -221,11 +224,9 @@ def test_deep_three_legs_each_leg_over_two_requests_fails_and_a_finished_head_ha
 # ---- 稳 ----------------------------------------------------------------------------------------------------------
 
 
-def test_again_new_versions_not_zero_fails_and_the_first_two_steps_stay_true(reads):
-    reads.queue = [leg(source_total=3), leg(adopted=5, new=2)]
-    row = ready.check_entry(watch_of("cde-gs-tp-ni"))
-    assert (row["head"], row["deep"], row["again"], row["ok"]) == (True, True, False, False)
-    assert row["error"] == "again_new_versions: 2"
+def test_again_failed_read_is_again_failed_and_the_first_two_steps_stay_true(reads):
+    reads.queue = [leg(source_total=3), leg(adopted=5, new=2)]  # 新增版本数不再单独判失败（M39-R1 稳 改写），见 again_rule 的用例
+    assert ready.check_entry(watch_of("cde-gs-tp-ni"))["ok"] is True
     reads.queue = [leg(source_total=3), leg(adopted=5, state="failed", error={"code": "source_read_failed"})]
     assert ready.check_entry(watch_of("cde-gs-tp-ni"))["error"] == "again_failed: source_read_failed"
 
@@ -757,3 +758,107 @@ def test_gate_must_only_the_latest_is_by_the_time_in_the_file_name_not_by_the_mo
     assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) == {"error": "not_ready"}
     put(gate, "ready-20261129-0900-should.json", tier="must", ok=True)  # 档位看文件里的，不看名字
     assert recollect.ready_refusal({"FABRIC_DB": "fabric"}) is None
+
+
+# ---- 稳的新判法、头的附件、完整日志（M39-R1、R2，11-27 第三次验收之后）------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    """闸门从库里取"这一段存下了哪些记录"（ops/ready.py · db_records）：单元测试不连库，用例要的话在结果里带 records。"""
+    monkeypatch.setattr(ready, "db_records", lambda source, query: {})
+
+
+P1, P2 = "https://x.invalid/p1", "https://x.invalid/p2"
+A1, A2 = P1 + "#attachment=https://x.invalid/a1", P1 + "#attachment=https://x.invalid/a2"
+
+
+def with_records(records, **kwargs):
+    """一段的结果，带这一段存下的记录 {记录号: 版本号}（真的是闸门从库里查，单元测试直接给）。"""
+    return {**leg(source_total=3, **kwargs), "records": records}
+
+
+def att(record, status, parent=P1):
+    return {"record_id": record, "url": record.split("#attachment=")[-1], "status": status, "parent_record_id": parent}
+
+
+def run_pair(reads, head, again):
+    reads.queue = [head, again]
+    return ready.check_entry(watch_of("cde-gs-tp-ni"))
+
+
+def test_again_rule_a_record_the_head_stored_that_comes_out_as_a_new_version_fails_and_is_listed(reads):
+    row = run_pair(reads, with_records({P1: "v1"}), with_records({P1: "v2"}, new=1))
+    assert (row["again"], row["ok"], row["error"]) == (False, False, "again_changed: 1") and row["again_changed"] == [P1]
+
+
+def test_again_rule_a_new_page_the_head_never_read_passes_and_is_listed_as_not_in_head(reads):
+    row = run_pair(reads, with_records({P1: "v1"}), with_records({P1: "v1", P2: "v9"}, new=1))
+    assert row["ok"] is True and row["again_changed"] == []
+    assert row["again_new_records"] == [{"record_id": P2, "kind": "page", "why": "not_in_head"}]
+
+
+def test_again_rule_an_attachment_the_head_had_a_gap_for_and_the_again_stored_passes_as_head_gap(reads):
+    head = with_records({P1: "v1", A2: "v2"}, attachment_coverage=[att(A1, "download_failed"), att(A2, "stored")])
+    row = run_pair(reads, head, with_records({P1: "v1", A2: "v2", A1: "v3"}, new=1))
+    assert row["ok"] is True and row["again_new_records"] == [{"record_id": A1, "kind": "attachment", "why": "head_gap"}]
+    assert row["head_attachment_gaps"] == [{"url": "https://x.invalid/a1", "status": "download_failed", "parent": P1}]
+    # 哪一类缺口都算：头里额度用完没轮到的（not_attempted）、超大小的（too_large），稳里存上了，一样是 head_gap
+    for status in ("not_attempted", "too_large"):
+        head = with_records({P1: "v1", A2: "v2"}, attachment_coverage=[att(A1, status), att(A2, "stored")])
+        row = run_pair(reads, head, with_records({P1: "v1", A2: "v2", A1: "v3"}, new=1))
+        assert row["ok"] is True and row["again_new_records"][0]["why"] == "head_gap"
+
+
+def test_again_rule_an_attachment_of_a_page_the_head_read_that_the_head_neither_stored_nor_gave_a_gap_fails(reads):
+    head = with_records({P1: "v1", A2: "v2"}, attachment_coverage=[att(A2, "stored")])
+    row = run_pair(reads, head, with_records({P1: "v1", A2: "v2", A1: "v3"}, new=1))
+    assert (row["ok"], row["error"]) == (False, "again_changed: 1") and row["again_changed"] == [A1] and row["again_new_records"] == []
+
+
+def test_again_rule_not_one_of_the_heads_records_read_again_fails_as_no_overlap(reads):
+    row = run_pair(reads, with_records({P1: "v1"}), with_records({P2: "v2"}, new=1))
+    assert (row["again"], row["error"]) == (False, "again_no_overlap")
+    assert row["again_new_records"] == [{"record_id": P2, "kind": "page", "why": "not_in_head"}]
+
+
+def test_again_rule_an_attachment_of_a_page_the_head_did_not_read_is_not_in_head_too(reads):
+    other = P2 + "#attachment=https://x.invalid/b1"
+    row = run_pair(reads, with_records({P1: "v1"}), with_records({P1: "v1", P2: "v2", other: "v3"}, new=2))
+    assert row["ok"] is True and {item["record_id"]: item["kind"] for item in row["again_new_records"]} == {P2: "page", other: "attachment"}
+
+
+def test_head_attachments_every_attachment_the_head_tried_failed_fails_the_head_and_lists_the_gaps(reads):
+    cover = {"attachment_coverage": [att(A1, "download_failed"), att(A2, "not_a_file")]}
+    reads.queue = [with_records({P1: "v1"}, **cover)]
+    row = ready.check_entry(watch_of("cde-gs-tp-ni"))
+    assert (row["head"], row["error"], row["ok"]) == (False, "head_attachments_failed", False)
+    assert [(g["url"], g["status"], g["parent"]) for g in row["head_attachment_gaps"]] == [
+        ("https://x.invalid/a1", "download_failed", P1), ("https://x.invalid/a2", "not_a_file", P1)]
+    # 额度用完没轮到的、超大小的不算"下过"，也不算失败类缺口：头照常过，清单是空的
+    reads.queue = [with_records({P1: "v1"}, attachment_coverage=[att(A1, "not_attempted"), att(A2, "too_large")]), AGAIN]
+    row = ready.check_entry(watch_of("cde-gs-tp-ni"))
+    assert row["head"] is True and row["head_attachment_gaps"] == []
+
+
+def test_head_attachments_some_stored_and_some_failed_still_passes_and_lists_the_gaps(reads):
+    cover = {"attachment_coverage": [att(A1, "download_failed"), att(A2, "stored")]}
+    reads.queue = [with_records({P1: "v1", A2: "v2"}, **cover), with_records({P1: "v1", A2: "v2"}, new=0)]
+    row = ready.check_entry(watch_of("cde-gs-tp-ni"))
+    assert row["ok"] is True and [g["status"] for g in row["head_attachment_gaps"]] == ["download_failed"]
+    reads.queue = [with_records({P1: "v1"}, attachment_coverage=[att(A1, "attachment_timeout")])]  # 下到点没完的缺口也是失败类
+    assert ready.check_entry(watch_of("cde-gs-tp-ni"))["error"] == "head_attachments_failed"
+
+
+def test_ready_log_the_whole_log_is_kept_next_to_the_result_file_under_the_same_name(monkeypatch, cmd):
+    def check(watch):
+        os.write(2, "读取层的一行日志\n".encode())  # 进程的 stderr（loguru、scrapling、浏览器子进程写的地方）也要留下
+        return {"watch_id": watch["id"], "ok": True, "head_attachment_gaps": [], "again_new_records": [], "again_changed": []}
+
+    monkeypatch.setattr(ready, "check_entry", check)
+    code, lines, directory = cmd("--watch", "cde-zdyz")
+    (result,) = directory.glob("ready-*.json")
+    log = result.with_suffix(".log")
+    assert log.exists() and log.stat().st_size > 0
+    text = log.read_text(encoding="utf-8")
+    assert "读取层的一行日志" in text and '"watch_id": "cde-zdyz"' in text and '"ready": true' in text

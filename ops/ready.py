@@ -26,16 +26,24 @@
         最后一页），取第一个翻得到的：试探到的页读不到（list_empty，或读到 0 条）不算失败，换下一个；全部都读不到，是只有一页，"深"算通过。
         按更新时间窗口或接口翻页的来源（ClinicalTrials、完整回应函、召回：不是网页列表站点，或站点配置是接口）改成连读 3 段，接着头那一段
         的续读位置往后读，每段最多 3 条，每段请求数不超过 2。
-  3 稳　把"头"原样再读一遍，新增版本数是 0（回执 new_version_count == 0）。
+  3 稳　把"头"原样再读一遍，看同一条内容读两次是不是一样（M39-R1 第三次验收之后改写）。"头"存下的每一条记录（页面、附件都算），"稳"里再读到它时
+        不许出新版本，出了记失败 again_changed: <几条>（行里 again_changed 列出记录号）；"稳"里一条"头"存过的都没重读到，记失败
+        again_no_overlap；"稳"里多出来的"头"没存过的记录逐条列在 again_new_records：页面是 not_in_head（站上新发了一条或列表顺序变了），
+        "头"读过的页面的附件、"头"没存上但记了缺口的是 head_gap，两种都不判失败；"头"读过的页面的附件、"头"既没存又没记缺口的，算在
+        again_changed 里判失败。头和稳存下的记录取自这两段运行的 version_ids（库里查，不改读取层）。
+  1 头的附件（M39-R1）：头读到的页面带附件的，下载失败这一类的缺口（download_failed、not_a_file、attachment_timeout 等；not_attempted、
+        too_large 不算）逐条列在 head_attachment_gaps；头里动手下过的附件（存上的加失败类缺口）一个都没存上的，头记失败 head_attachments_failed。
 状态码的判法（组长统一定）：CDE 的访问挑战先回 202、再回 200 是正常流程。202 不算错，也不算成功，只照实记在 http_status 里；
   "有 200"才算有成功响应（发过请求的入口 http_status 里得有 "200"，否则记 no_success_response）；只有 412 或 403（出现任一次）记失败；
   其他非 2xx（404、5xx、error）不单独判失败（附件下载 404 之类会有），但读取本身失败（运行状态 failed，或带错误码的部分完成，items_unread 除外）就是失败。
 请求上限：每个入口三连合计不超过 40 次请求，超了记 too_many_requests（超了就不再往下读）。读不通（被站点拒绝等）如实报 false，
   不会把入口从清单里拿掉，也不重试。
-输出：每个入口一行 {"watch_id","head","deep","again","requests","http_status","seconds","ok","error"}；http_status 是三连各段回执
+输出：每个入口一行 {"watch_id","head","deep","again","requests","http_status","seconds","ok","error","head_attachment_gaps",
+  "again_new_records","again_changed"}（后三个是清单，没有就是空清单，键始终在；M39-R2）；http_status 是三连各段回执
   （M35-R3）的状态码次数之和；error 是失败原因（字符串）或 null。最后一行 {"tier","entries","ok","failed","ready"}，--watch 时 tier 写
   "watch:<id>"。另存 /data/tmp/ready-<YYYYMMDD-HHMM>.json，写法 {"summary": 最后那一行, "rows": [每个入口那一行]}；不是必采档的结果
   （--tier should/may、--watch）文件名多一段 -<档位或 watch-id>，ops/recollect.py 的门（M39-R4）只认 summary.tier 是 must 的最近一份。
+  闸门自己留完整日志（M39-R2）：这一遍的全部日志（屏幕上打的 stderr 和每一行结果）另存一份在结果文件旁边，同名、扩展名 .log。
 退出码：ready 为 true 是 0，否则 1；参数不对、拒绝是 2。
 """
 
@@ -149,7 +157,64 @@ def step_head(tally: Tally, request, source: str):
     cover = cover_of(result)
     if not (cover.get("adopted_count", 0) >= 1 or cover.get("source_total") == 0):
         return result, "head_no_records"
-    return result, page_size_error(source, cover) or pager_error(source, cover)
+    return result, page_size_error(source, cover) or pager_error(source, cover) or head_attachments_error(cover)
+
+
+NOT_A_FAILURE = ("stored", "not_attempted", "too_large")  # 附件缺口里不算"下载失败这一类"的状态：存上的、额度用完没轮到的、超过大小上限的
+
+
+def head_attachment_gaps(cover: dict) -> list:
+    """头读到的页面带附件的：下载失败这一类的缺口（download_failed、not_a_file、attachment_timeout 等）逐条 {url, status, parent}（M39-R1 头）。"""
+    return [{"url": item.get("url"), "status": item.get("status"), "parent": item.get("parent_record_id")}
+            for item in cover.get("attachment_coverage") or [] if item.get("status") not in NOT_A_FAILURE]
+
+
+def head_attachments_error(cover: dict) -> str | None:
+    """头里动手下过的附件（存上的加下载失败类缺口）一个都没存上、全是失败类缺口：head_attachments_failed。有存上的、也有失败的，头照常过。"""
+    items = cover.get("attachment_coverage") or []
+    stored = [item for item in items if item.get("status") == "stored"]
+    return "head_attachments_failed" if not stored and head_attachment_gaps(cover) else None
+
+
+def db_records(source: str, query: str) -> dict:
+    """这一入口刚读完的那一段运行存下（读到）的记录：{记录号: 版本号}（运行的 version_ids，没变的版本也在里面）。库里查，不改读取层：
+    三连是一个接一个跑的，这个来源这个入口最近一次的采集运行就是刚读的那一段。没配资料库（单元测试）是空的。"""
+    if not os.environ.get("DATAFABRIC_DATABASE_URL"):
+        return {}
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        ids = conn.execute(text(
+            "SELECT version_ids FROM fabric_runs WHERE source_id = :s AND kind = 'fetch' AND request_payload->>'query' = :q "
+            "ORDER BY created_at DESC LIMIT 1"), {"s": source, "q": query}).scalar() or []
+        found = conn.execute(text("SELECT source_record_id, version_id FROM fabric_versions WHERE version_id = ANY(:ids)"),
+                             {"ids": list(ids)}).all()
+    return {record: str(version) for record, version in found}
+
+
+def leg_records(source: str, query: str, result: dict) -> dict:
+    """这一段存下的记录 {记录号: 版本号}：结果里自带的（单元测试的替身）优先，没有就库里查。"""
+    return result["records"] if "records" in result else db_records(source, query)
+
+
+def analyse_again(head: dict, again: dict, head_cover: dict) -> tuple[list, list]:
+    """稳（M39-R1）：(again_new_records 清单, again_changed 记录号清单)。
+    头存下的记录在稳里出了别的版本：again_changed。稳里多出来的、头没存过的记录：页面是 not_in_head；头读过的页面的附件，头没存上但记了缺口
+    （哪一类缺口都算）的是 head_gap；头读过的页面的附件、头既没存又没记缺口的，算 again_changed。头没读过的页面的附件：和它的页面一样，not_in_head。"""
+    changed = sorted(record for record in head if record in again and head[record] != again[record])
+    gap_ids = {item.get("record_id") for item in head_cover.get("attachment_coverage") or [] if item.get("status") != "stored"}
+    new = []
+    for record in sorted(set(again) - set(head)):
+        parent, is_attachment = record.split("#attachment=", 1)[0], "#attachment=" in record
+        if is_attachment and parent in head and record not in gap_ids:
+            changed.append(record)
+        elif is_attachment and parent in head:
+            new.append({"record_id": record, "kind": "attachment", "why": "head_gap"})
+        else:
+            new.append({"record_id": record, "kind": "attachment" if is_attachment else "page", "why": "not_in_head"})
+    return new, changed
 
 
 def deep_kind(source: str) -> str:
@@ -259,34 +324,50 @@ def step_deep(tally: Tally, source: str, query: str, head: dict) -> str | None:
     return deep_legs(tally, source, query, head) if kind == "legs" else deep_one(tally, source, query, kind, head)
 
 
-def step_again(tally: Tally, request) -> str | None:
-    """稳：把头原样再读一遍，新增版本数是 0。"""
+def step_again(tally: Tally, request, source: str, query: str, head: dict, head_records: dict, found: dict) -> str | None:
+    """稳（M39-R1）：把头原样再读一遍，看同一条内容读两次是不是一样。头存下的记录在稳里出了别的版本：again_changed: <几条>；稳里一条头存过的
+    都没重读到（头存过记录的话）：again_no_overlap；稳里多出来的头没存过的记录列在 again_new_records，不判失败（站上新发了一条、列表顺序变了、
+    头没存上的附件稳里存上了）。清单写进 found。"""
     result = read(tally, request)
     error = leg_error(result)
     if error:
         return f"again_failed: {error}"
-    new = cover_of(result).get("new_version_count")
-    return None if new == 0 else f"again_new_versions: {new}"
+    again_records = leg_records(source, query, result)
+    found["again_new_records"], found["again_changed"] = analyse_again(head_records, again_records, cover_of(head))
+    if found["again_changed"]:
+        return f"again_changed: {len(found['again_changed'])}"
+    if head_records and not set(head_records) & set(again_records):
+        return "again_no_overlap"
+    return None
+
+
+def run_steps(tally: Tally, source: str, query: str, flags: dict, found: dict) -> str | None:
+    """头、深、稳依次做，一步没过就停（后面的步骤是 false，不再读）；返回失败原因或 None。"""
+    request, head, head_records = make_request(source, query, HEAD_RECORDS), {}, {}
+    for name in flags:
+        if name == "head":
+            head, own = step_head(tally, request, source)
+            found["head_attachment_gaps"] = head_attachment_gaps(cover_of(head))
+            head_records = {} if own else leg_records(source, query, head)  # 头存下的记录：深读之前就要取（最近一段运行就是头）
+        elif name == "deep":
+            own = step_deep(tally, source, query, head)
+        else:
+            own = step_again(tally, request, source, query, head, head_records, found)
+        error = tally.problem() or own  # 被拒绝、请求数超了，比这一步自己的失败原因优先
+        if error:
+            return error
+        flags[name] = True
+    return None
 
 
 def check_entry(watch: dict) -> dict:
     """一个入口的三连：一步没过就停（后面的步骤是 false，不再读）。返回这个入口的一行。"""
     started, tally = time.monotonic(), Tally()
     source, query = watch["request"]["source_id"], watch["request"]["query"]
-    flags, error, head = {"head": False, "deep": False, "again": False}, None, {}
+    flags, error = {"head": False, "deep": False, "again": False}, None
+    found = {"head_attachment_gaps": [], "again_new_records": [], "again_changed": []}  # 三个清单，没有就是空的，键始终在（R2）
     try:
-        request = make_request(source, query, HEAD_RECORDS)
-        for name in flags:
-            if name == "head":
-                head, own = step_head(tally, request, source)
-            elif name == "deep":
-                own = step_deep(tally, source, query, head)
-            else:
-                own = step_again(tally, request)
-            error = tally.problem() or own  # 被拒绝、请求数超了，比这一步自己的失败原因优先
-            if error:
-                break
-            flags[name] = True
+        error = run_steps(tally, source, query, flags, found)
     except Exception as exc:  # noqa: BLE001 -- 一个入口崩了也要出一行，后面的入口照做
         from fetch.site_crawler import _why
 
@@ -295,7 +376,7 @@ def check_entry(watch: dict) -> dict:
     if error is None and tally.requests > 0 and not status.get("200"):
         error = "no_success_response"  # 发过请求，却一个 200 都没有
     return {"watch_id": watch["id"], **flags, "requests": tally.requests, "http_status": status,
-            "seconds": round(time.monotonic() - started, 1), "ok": error is None and all(flags.values()), "error": error}
+            "seconds": round(time.monotonic() - started, 1), "ok": error is None and all(flags.values()), "error": error, **found}
 
 
 def summarize(label: str, rows: list) -> dict:
@@ -311,13 +392,72 @@ def result_path(label: str, when: datetime) -> Path:
     return recollect.READY_DIR / f"ready-{when:%Y%m%d-%H%M}{tag}.json"
 
 
-def save(label: str, summary: dict, rows: list) -> bool:
+class LogTee:
+    """闸门的完整日志（M39-R2）：这一遍的全部日志留一份在结果文件旁边。屏幕上照旧打。
+    做法：进程的 stderr（loguru、scrapling 的日志都往那里写，浏览器子进程也是）接到一根管子，后台线程把读到的原样写回屏幕、同时存进一个
+    临时文件；每一行结果（stdout）也追加进去。结束时把临时文件交给 finish(结果文件路径) 存成同名的 .log。出任何问题就退回"只打屏幕"，不拦闸门。"""
+
+    def __init__(self):
+        self.temp = self.thread = self.saved = None
+        self.lines = []
+
+    def start(self) -> None:
+        import tempfile
+        import threading
+
+        try:
+            self.saved, (reader, writer) = os.dup(2), os.pipe()
+            self.temp = tempfile.TemporaryFile()
+            os.dup2(writer, 2)
+            os.close(writer)
+
+            def pump():
+                while True:
+                    try:
+                        chunk = os.read(reader, 65536)
+                    except OSError:
+                        return
+                    if not chunk:
+                        return
+                    os.write(self.saved, chunk)
+                    self.temp.write(chunk)
+
+            self.thread = threading.Thread(target=pump, daemon=True)
+            self.thread.start()
+        except OSError:
+            self.thread = None
+
+    def line(self, data) -> None:
+        """一行结果（行、汇总、拒绝）：屏幕上由 recollect.say 打，这里记进日志。"""
+        self.lines.append(json.dumps(data, ensure_ascii=False))
+
+    def finish(self, result_file) -> None:
+        """还原 stderr，把日志存成结果文件旁边同名的 .log（结果没存上就存不了）。"""
+        if self.thread is not None:
+            sys.stderr.flush()
+            os.dup2(self.saved, 2)
+            self.thread.join(timeout=3)
+            self.temp.flush()
+        if result_file is None:
+            return
+        try:
+            body = b""
+            if self.temp is not None:
+                self.temp.seek(0)
+                body = self.temp.read()
+            Path(result_file).with_suffix(".log").write_bytes(body + ("\n".join(self.lines) + "\n").encode("utf-8"))
+        except OSError:
+            pass
+
+
+def save(label: str, summary: dict, rows: list) -> Path | None:
+    """另存结果文件，返回路径；存不上是 None。"""
+    path = result_path(label, datetime.now())
     try:
-        result_path(label, datetime.now()).write_text(
-            json.dumps({"summary": summary, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+        path.write_text(json.dumps({"summary": summary, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     except OSError:
-        return False
-    return True
+        return None
+    return path
 
 
 def select(args):
@@ -366,14 +506,23 @@ def main(argv=None) -> int:
         recollect.say({"error": "preflight_failed", "bad": len(bad)})
         return 1
     os.environ["DATAFABRIC_FETCH_ENABLED"] = "true"  # 只在本进程：服务的环境不动
-    rows = []
-    for watch in entries:
-        rows.append(check_entry(watch))
-        recollect.say(rows[-1])
-    summary = summarize(label, rows)
-    if not save(label, summary, rows):
-        recollect.say({"error": "result_not_saved"})
-    recollect.say(summary)
+    tee = LogTee()
+    tee.start()  # 从这里起的全部日志留一份（M39-R2）
+    try:
+        rows = []
+        for watch in entries:
+            rows.append(check_entry(watch))
+            recollect.say(rows[-1])
+            tee.line(rows[-1])
+        summary = summarize(label, rows)
+        saved = save(label, summary, rows)
+        if saved is None:
+            recollect.say({"error": "result_not_saved"})
+        recollect.say(summary)
+        tee.line(summary)
+    finally:
+        tee.finish(locals().get("saved"))
+    return 0 if summary["ready"] else 1
     return 0 if summary["ready"] else 1
 
 
