@@ -7,6 +7,12 @@
   FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py cde-ftjpz
   FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py nmpa-zhqyi --max-segments 2
   FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py cde-policy --fill      补漏（M39-R12）：读到底后对账不平，换别的每页条数再翻
+  FABRIC_DB=fabric_check scripts/fabric.sh run ops/recollect.py ct-drug-trials --backfill [--max-segments N]
+      回填（M41-R1）：只给 ClinicalTrials 的计划。不带更新日期窗口，用计划自己的查询式一段（100 条、1 个请求）接一段读到底；
+      中断了再跑同一条命令，从记下的续读位置接着读（--max-segments 是这个周期累计的段数，不是这一次跑的）。读到底以后（M41-R3）
+      计划状态记下 bottom_reached_at，window_checkpoint 设成回填开始那天（UTC）减 2 天，状态回到 idle；
+      读不到的登记（单条超过 1 MiB，M41-R2）逐条写进 /data/tmp/unread-<watch_id>-<YYYYMMDD>.txt（每行 登记号、制表符、原因；没有也写空文件），
+      条数超过站上总数的 0.5% 时结果里 unread_over_threshold 是 true（报产品）。读到底的那一行多带 unread、unread_file、window_checkpoint、bottom_reached_at。
 先决条件：
   - 环境变量 FABRIC_DB 必须显式给（fabric 或 fabric_check，并且就是 DATAFABRIC_DATABASE_URL 指向的库），否则最后一行
     {"error": "FABRIC_DB_required"}、退出码 2，什么请求都不发（检查在导入业务模块、连库之前）。
@@ -36,6 +42,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 ALLOWED_DB = ("fabric", "fabric_check")
 TERMINAL = ("idle", "failed", "blocked")
 MAX_STEPS = 2000  # 一个计划最多走这么多步（旧脚本 /data/tmp/recollect_1125.py 的上限）
+BACKFILL_MAX_STEPS = 20000  # 回填一段要走 2 步（建任务、收结果），约 2,300 段，留够重试的余量
+UNREAD_LIMIT = 0.005  # 读不到的超过站上总数的 0.5% 就要报产品（M41-R2）
 LOG_DIR = Path("/data/tmp")
 READY_DIR = Path("/data/tmp")  # ops/ready.py 存结果的地方（ready-<时间>.json）；门（ready_refusal）从这里找最近一份
 NOT_READY_EXIT = 3
@@ -144,12 +152,12 @@ def describe(error) -> str | None:
     return str(error)
 
 
-def error_text(ended: str, state: dict, source_id: str, since) -> str | None:
+def error_text(ended: str, state: dict, source_id: str, since, max_steps: int = MAX_STEPS) -> str | None:
     """计划结束时的错误：监视这一步的错误，加上底层那次运行的错误码和原话。"""
     if ended == "disabled":
         return "disabled: the source switches (fabric_sources.read_enabled / fetch_enabled) are off in this database"
     if ended == "step_limit":
-        return f"step_limit: not finished after {MAX_STEPS} steps"
+        return f"step_limit: not finished after {max_steps} steps"
     if ended not in ("failed", "blocked"):
         return None
     parts = [describe(state.get("error")), run_error(source_id, since)]
@@ -168,7 +176,7 @@ def inline_job(run):
     return records.read_run(run.id)
 
 
-def drive(watch: dict, max_segments: int) -> dict:
+def drive(watch: dict, max_segments: int, max_steps: int = MAX_STEPS) -> dict:
     """一个计划走到 idle、failed、blocked（或 --max-segments 的 stopped），返回一行结果；逐步日志写 /data/tmp。"""
     from sqlalchemy import text
 
@@ -183,7 +191,7 @@ def drive(watch: dict, max_segments: int) -> dict:
     make_due(key)
     ended, state = "step_limit", {}
     with open(LOG_DIR / f"recollect-{datetime.now():%Y%m%d}-{plan.id}.log", "a", encoding="utf-8") as log:
-        for step in range(MAX_STEPS):
+        for step in range(max_steps):
             ran = source_refresh.refresh_once()
             state = read_state(key)
             log.write(f"{datetime.now():%H:%M:%S} step={step} state={state.get('state')} segments={state.get('segments')} "
@@ -198,7 +206,7 @@ def drive(watch: dict, max_segments: int) -> dict:
             else:
                 continue
             break
-        error = error_text(ended, state, source_id, since)
+        error = error_text(ended, state, source_id, since, max_steps)
         log.write(f"{datetime.now():%H:%M:%S} end state={ended} error={error}\n")
     return {"watch_id": plan.id, "state": ended, "segments": state.get("segments", 0),
             "source_total": state.get("source_total"), "stored": stored_count(source_id),
@@ -279,6 +287,71 @@ def fill(watch: dict) -> tuple[dict, int]:
     return {"watch_id": watch["id"], "fill": tried, "balanced": False}, 1
 
 
+def cycle_unread(source_id: str, query: str, since) -> list[tuple[str, str]]:
+    """这个周期（since 是计划状态里的 cycle_started_at）里各段回执的 unread_items：[(登记号, 原因)]，同一个登记号只留第一次出现的。
+    只看成功的段（失败的一段重读时换了新任务，不算）。"""
+    from sqlalchemy import text
+
+    from store import records
+
+    with records.fabric_engine().begin() as conn:
+        found = conn.execute(text(
+            "SELECT e->>'url', e->>'reason' FROM fabric_runs r CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN "
+            "jsonb_typeof(r.coverage->'unread_items') = 'array' THEN r.coverage->'unread_items' ELSE '[]'::jsonb END) e "
+            "WHERE r.source_id = :s AND NOT r.is_demo AND r.request_payload->>'query' = :q AND r.state IN ('completed', 'partial') "
+            "AND r.created_at >= CAST(:t AS timestamptz) ORDER BY r.created_at, r.id"), {"s": source_id, "q": query, "t": since}).all()
+    return _first_seen(found)
+
+
+def _first_seen(rows) -> list[tuple[str, str]]:
+    """同一个登记号只留第一次出现的那一行，顺序不变。"""
+    seen: dict[str, str] = {}
+    for ident, reason in rows:
+        seen.setdefault(ident, reason)
+    return list(seen.items())
+
+
+def write_unread(watch_id: str, rows: list[tuple[str, str]]) -> Path:
+    """读不到的清单 /data/tmp/unread-<watch_id>-<YYYYMMDD>.txt（M41-R2）：每行 登记号、制表符、原因；没有也写一个空文件，
+    这样同一天重跑一遍，旧的清单不会留着充数。"""
+    path = LOG_DIR / f"unread-{watch_id}-{datetime.now():%Y%m%d}.txt"
+    path.write_text("".join(f"{ident}\t{' '.join(str(reason).split())}\n" for ident, reason in rows), encoding="utf-8")
+    return path
+
+
+def backfill_supported(watch: dict) -> bool:
+    """回填只给 ClinicalTrials 的计划（按更新日期窗口读的来源里，只有它的查询式可以不带窗口读全量）。"""
+    return watch["request"]["source_id"] == "clinicaltrials"
+
+
+def finish_backfill(watch: dict) -> dict:
+    """回填读到底（计划回到 idle）以后：写读不到的清单，返回要并进结果行的几项（M41-R2、R3）。"""
+    from fetch import source_refresh
+
+    plan = source_refresh.SourceWatch.model_validate(watch)
+    state = read_state(source_refresh._key(plan))
+    rows = cycle_unread(plan.request.source_id, plan.request.query, state["cycle_started_at"])
+    path = write_unread(plan.id, rows)
+    total = state.get("source_total") or 0
+    return {"unread": len(rows), "unread_file": str(path), "unread_over_threshold": len(rows) > total * UNREAD_LIMIT,
+            "window_checkpoint": state.get("window_checkpoint"), "bottom_reached_at": state.get("bottom_reached_at")}
+
+
+def backfill(watch: dict, max_segments: int) -> dict:
+    """ops/recollect.py <watch_id> --backfill（M41-R1）：在计划状态里记下回填，再照平常一样一步一步走到这一周期结束。
+    返回一行结果（同 drive）；有普通周期在读：{"error": "backfill_cycle_in_progress"}。"""
+    from fetch import source_refresh
+    from store.record_models import FabricError
+
+    plan = source_refresh.SourceWatch.model_validate(watch)
+    try:
+        resumed = source_refresh.begin_backfill(plan)
+    except FabricError as exc:
+        return {"watch_id": plan.id, "state": "failed", "error": exc.code + ": " + exc.message}
+    result = {**drive(watch, max_segments, BACKFILL_MAX_STEPS), "backfill": "resumed" if resumed else "started"}
+    return {**result, **finish_backfill(watch)} if result["state"] == "idle" else result
+
+
 def plan_refusal(watch_ids, by_id) -> tuple[dict, int] | None:
     from fetch import plates
 
@@ -287,6 +360,17 @@ def plan_refusal(watch_ids, by_id) -> tuple[dict, int] | None:
         return {"error": "unknown_watch", "watch_ids": unknown}, 2
     off = [name for name in watch_ids if plates.tier_of(name) == "off"]
     return ({"error": "off_tier_watch", "watch_ids": off}, 2) if off else None
+
+
+def backfill_refusal(args, by_id) -> tuple[dict, int] | None:
+    """--backfill 只能一次一个计划、不和 --fill 一起，而且只给 ClinicalTrials 的计划（M41-R1）。"""
+    if not args.backfill:
+        return None
+    if args.fill or len(args.watch_ids) != 1:
+        return {"error": "backfill_one_watch_alone"}, 2
+    if not backfill_supported(by_id[args.watch_ids[0]]):
+        return {"error": "backfill_unsupported", "watch_id": args.watch_ids[0]}, 2
+    return None
 
 
 def finish(data, code: int) -> int:
@@ -305,13 +389,15 @@ def main(argv=None) -> int:
     parser.add_argument("watch_ids", nargs="+", help="fetch/catalog.py · WATCHES 里的计划 id")
     parser.add_argument("--max-segments", type=int, default=0, help="每个计划最多读几段就停，状态记 stopped（默认读完）")
     parser.add_argument("--fill", action="store_true", help="补漏（M39-R12）：读到过底的点击翻页入口，对账不平时换别的每页条数再翻，只读库里没有的")
+    parser.add_argument("--backfill", action="store_true", help="回填（M41-R1）：ClinicalTrials 的计划，不带更新日期窗口一段接一段读到底，再接上日更")
     args = parser.parse_args(argv)
 
     from fetch.catalog import WATCHES
     from ops.preflight import check_watches
 
     by_id = {watch["id"]: watch for watch in WATCHES}
-    refused = plan_refusal(args.watch_ids, by_id)  # 不认识的计划、清单里是 off（不采）的：不连库、不发请求
+    # 不认识的计划、清单里是 off（不采）的、回填用得不对的：不连库、不发请求
+    refused = plan_refusal(args.watch_ids, by_id) or backfill_refusal(args, by_id)
     if refused:
         return finish(*refused)
     bad = [row for row in check_watches() if not row["ok"]]
@@ -332,7 +418,7 @@ def main(argv=None) -> int:
     results = []
     for watch_id in args.watch_ids:
         try:
-            result = drive(by_id[watch_id], args.max_segments)
+            result = (backfill if args.backfill else drive)(by_id[watch_id], args.max_segments)
         except Exception as exc:  # noqa: BLE001 -- 一个计划崩了也要出一行，后面的计划不跑
             result = {"watch_id": watch_id, "state": "failed", "segments": 0, "source_total": None, "stored": None,
                       "http_status": {}, "error": f"{type(exc).__name__}: {exc}"}

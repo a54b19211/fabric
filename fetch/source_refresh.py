@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 
 from pydantic import Field, model_validator
 from sqlalchemy import text
@@ -143,12 +143,47 @@ def refresh_once():
     return results
 
 
+def _cycle_request(watch, state, now):
+    """这一周期的请求。回填周期（state["backfill"]，M41-R1）：用计划自己的查询式，不带更新日期窗口，不在已存的上停，一段接一段读到底；
+    其余的照 fetch/windows.py。"""
+    if state.get("backfill"):
+        return watch.request.model_dump(mode="json"), None, None
+    return cycle_request(watch, state, now)
+
+
+def begin_backfill(watch) -> bool:
+    """ops/recollect.py --backfill 开头调（M41-R1）：在计划状态里记 backfill 和开始时间，下一个新周期（_step）就按回填读。
+    状态行不存在就建（和 refresh_once 一样）。已经在回填（上次中断）：不动，接着读，返回 True；有普通的窗口周期在进行中：
+    拒绝（FabricError backfill_cycle_in_progress），不混着读；其余返回 False。"""
+    key = _key(watch)
+    with records.fabric_engine().begin() as conn:
+        conn.execute(text("INSERT INTO fabric_source_watches (watch_key, watch_id) VALUES (:key, :id) "
+                          "ON CONFLICT (watch_key) DO NOTHING"), {"key": key, "id": watch.id})
+        row = conn.execute(text("SELECT state, clock_timestamp() AS now FROM fabric_source_watches "
+                                "WHERE watch_key = :key FOR UPDATE"), {"key": key}).one()
+        state = dict(row.state)
+        if state.get("backfill"):
+            return True
+        if "request" in state:
+            raise FabricError("backfill_cycle_in_progress", "这个计划有普通周期正在读，先让它读完", 409)
+        state.update(backfill=True, backfill_started_at=row.now.isoformat())
+        conn.execute(text("UPDATE fabric_source_watches SET state = CAST(:state AS jsonb), updated_at = clock_timestamp() "
+                          "WHERE watch_key = :key"), {"key": key, "state": canonical(state)})
+    return False
+
+
+def backfill_checkpoint(started_at: str) -> str:
+    """回填读完后的窗口检查点（M41-R3）：回填开始那天（UTC）的零点再减 2 天，回填期间更新的不漏。"""
+    day = parse_timestamp(started_at).astimezone(timezone.utc).date()
+    return (datetime.combine(day, time.min, tzinfo=timezone.utc) - timedelta(days=2)).isoformat()
+
+
 def _step(watch, state, now):
     """这个 watch 的一步：定周期、建任务或看任务、处理读完的一段。出错记进 state（_failed）。"""
     detail = None  # 底层那次运行的错误码和原话（这一段读取失败时才有）
     try:
         if "request" not in state:  # 新的一个周期
-            request, start, end = cycle_request(watch, state, now)
+            request, start, end = _cycle_request(watch, state, now)
             state.update(watch_id=watch.id, request=request, segments=0, read_all=False,
                          cycle_started_at=now.isoformat(), window_started_at=start.isoformat() if start else None,
                          window_ended_at=end.isoformat() if end else None)
@@ -230,7 +265,9 @@ def _cycle_done(watch, state, coverage, now, had_bottom, gap_free):
     """这一周期收工：记窗口检查点和成功时间，定下一周期要不要整份读，回到 idle。gap_free：这一段不是在窗口中途停下的。"""
     request = state["request"]
     gap = None if gap_free else first_unread(coverage)  # GDELT 读到一半停下：从第一个没读到的窗口接着读
-    if gap or state.get("window_ended_at"):
+    if state.pop("backfill", None):  # 回填读到底了（M41-R3）：接上日更，检查点是回填开始那天减 2 天；读到底的时间 _note_bottom 已记
+        state["window_checkpoint"] = backfill_checkpoint(state["backfill_started_at"])
+    elif gap or state.get("window_ended_at"):
         state["window_checkpoint"] = gap or state["window_ended_at"]
     if gap is None:
         state["last_success_at"] = now.isoformat()
@@ -286,7 +323,7 @@ def _failed(watch, state, exc, now, detail=None):
                  error={"code": exc.code, "message": exc.message, "detail": detail},
                  last_failure_at=now.isoformat(), next_check_at=later.isoformat(), retry=True,
                  fail_streak=state.get("fail_streak", 0) + 1)
-    if state["fail_streak"] >= GIVE_UP_AFTER:
+    if state["fail_streak"] >= GIVE_UP_AFTER and not state.get("backfill"):  # 回填不放弃：放弃就丢了续读位置，要从头读（M41-R1）
         for name in ("request", "segments", "unclean", "retry", "fail_streak"):
             state.pop(name, None)
         state["read_all"] = True
