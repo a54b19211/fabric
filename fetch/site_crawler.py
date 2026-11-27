@@ -291,10 +291,10 @@ class _Reader:
         # rr_left：一段之内认出的那一块里还剩几行（读取方读到 ReRead 记下），都记进续读位置，下一段接着算
         self.moved_left, self.rr_left = None, 0
 
-    def add(self, record, at=None):
-        """一个版本占一个名额（at：填回先占的位置）。"""
+    def add(self, record, at=None, downloaded=False):
+        """一个版本占一个名额（at：填回先占的位置；downloaded：下完了的附件，到点也存完再停，M39-R10）。"""
         if at is None:
-            self.budget.take_record()
+            self.budget.take_record(downloaded)
             self.records.append(record)
         else:
             self.records[at] = record
@@ -420,7 +420,8 @@ class _Reader:
                     "status": "stored",
                     **({"parent": parent} if parent else {}),
                 },
-            )
+            ),
+            downloaded=True,  # 下完了的存完再停，哪怕这时到点了（M39-R10 第 4 条）
         )
         self.coverage.append({"parent_record_id": parent_id, **entry})
         return entry

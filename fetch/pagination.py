@@ -34,12 +34,9 @@ def same_site(url_pattern: str, url: str) -> bool:
 
 
 def open_list_page(pw_page, url: str, timeout: int = 30000) -> None:
-    """浏览器打开列表页（等网络空闲），记它这次响应的状态码；打不开记一个 error。只加计数，行为同 pw_page.goto。"""
-    try:
-        response = pw_page.goto(url, wait_until="networkidle", timeout=timeout)
-    except Exception:
-        transport.note_error()
-        raise
+    """浏览器打开列表页（等网络空闲），记它这次响应的状态码；打不开记一个 error。只加计数，行为同 pw_page.goto。
+    超时或连不上：等 5 秒在同一段里再打开一次（transport.open_again，M39-R13）；翻页、跳页这些页面里的操作不走这里，不重试。"""
+    response = transport.open_again(lambda: pw_page.goto(url, wait_until="networkidle", timeout=timeout), url, listed=True)
     transport.note_page(response)  # goto 在没有发生导航时回 None：note_page 不记
 
 

@@ -78,3 +78,26 @@ def test_attachment_timeout_the_case_of_the_test_run_chained_over_three_legs_rea
     assert len(gaps) == 1 and gaps[0]["parent_record_id"] == A and gaps[0]["url"] == ATT1
     stored = [c for leg_ in legs for c in leg_["attachment_coverage"] if c["status"] == "stored"]
     assert {c["parent_record_id"] for c in stored} == {A, B} and len(stored) == 3  # A 的第 2 个附件、B 的两个附件
+
+
+def test_attachment_timeout_a_download_that_finished_when_the_time_ran_out_is_stored_not_dropped_as_a_gap(fake_web, monkeypatch):
+    """(4) 下完了、存的时候到点（站点慢时常见）：照样存成版本，不记缺口，存完再停；后面的附件到点没读，续读位置越过这个已存的。"""
+    from types import SimpleNamespace
+
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=lambda: clock["t"], sleep=lambda seconds: None))
+    real = site_crawler.download_pdf
+
+    def slow(pdf_url, parent_uuid="", **kwargs):
+        got = real(pdf_url, parent_uuid=parent_uuid, **kwargs)
+        clock["t"] += 100  # 下载花了 100 秒，这一段的截止（5 秒）早过了
+        return got
+
+    monkeypatch.setattr(site_crawler, "download_pdf", slow)
+    got = read_public(FetchRequest(source_id="nmpa", query="by_url", source_record_ids=[PAGE], max_records=100, deadline_seconds=5,
+                                   continuation=cursor(i=0, a=0, p=1)))
+    assert [c["status"] for c in got["attachment_coverage"]] == ["stored", "not_attempted"]  # 第 1 个存上了，没有缺口
+    stored = [json.loads(r.raw_content) for r in got["records"]]
+    assert [s["role"] for s in stored] == ["attachment"] and stored[0]["url"] == ATT1 and stored[0]["size"] > 0
+    assert json.loads(got["next_continuation"]["cursor"]) == {"i": 0, "a": 1, "p": 1} and got["error"] is None
+    assert got["stop_reason"] == "deadline"

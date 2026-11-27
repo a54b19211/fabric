@@ -221,7 +221,7 @@ def fetch_page(url: str, wait_selector: str = None, disable_resources: bool = Tr
     cookies: list[dict] = []
 
     try:
-        if use_simple_fetch:
+        if use_simple_fetch:  # 直接发请求的一路：scrapling 自己按 SIMPLE_FETCH_TRIES 重试超时，这里不改（M39-R13 只管浏览器）
             page = Fetcher.get(
                 url,
                 stealthy_headers=True,
@@ -236,19 +236,25 @@ def fetch_page(url: str, wait_selector: str = None, disable_resources: bool = Tr
                 except Exception:
                     pass
 
-            page = StealthyFetcher.fetch(
-                url,
-                headless=True,
-                network_idle=network_idle,
-                disable_resources=disable_resources,
-                timeout=30000,
-                wait_selector=wait_selector,
-                solve_cloudflare=solve_cloudflare,
-                page_action=_collect_cookies,
-                extra_flags=transport.site_only(url),
-            )
+            def _open():
+                cookies.clear()
+                return StealthyFetcher.fetch(
+                    url,
+                    headless=True,
+                    network_idle=network_idle,
+                    disable_resources=disable_resources,
+                    timeout=30000,
+                    wait_selector=wait_selector,
+                    solve_cloudflare=solve_cloudflare,
+                    page_action=_collect_cookies,
+                    extra_flags=transport.site_only(url),
+                )
+
+            # 打开超时或连不上：等 5 秒在同一段里再试一次（M39-R13）；每次失败记一个 error 由 open_again 记
+            page = transport.open_again(_open, url)
     except Exception:
-        transport.note_error()  # 连不上、超时、浏览器打不开：回执里记一个 error
+        if use_simple_fetch:
+            transport.note_error()  # 连不上、超时：回执里记一个 error
         raise
     transport.note_page(page)  # 最终那次响应的状态码（浏览器经跳转、脚本挑战后落在哪个响应就是哪个）
 

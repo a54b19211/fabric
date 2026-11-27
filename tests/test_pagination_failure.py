@@ -31,6 +31,7 @@ def load_driver():
         "ABC": ABC, "abstractmethod": abstractmethod, "urlparse": urlparse,
         "urljoin": urljoin, "json": json, "concurrent": concurrent, "queue": queue, "threading": threading, "re": re,
         "transport": SimpleNamespace(wait=lambda url: None, site_only=lambda url: [], note_page=lambda page: None,
+                                     open_again=lambda action, url, listed=False: action(),
                                      note_error=lambda: None, note_list=lambda: None,
                                      note_status=lambda code: None),
         "SITE_PROFILES": {}, "DEFAULT_HEADERS": {"User-Agent": "synthetic"},

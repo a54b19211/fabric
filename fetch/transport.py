@@ -63,8 +63,11 @@ class Budget:
         if self.records >= self.max_records:
             raise Stop("record_budget")
 
-    def take_record(self):
-        self.need_record()
+    def take_record(self, downloaded=False):
+        """占一个名额。downloaded：这是一个已经下完的附件（M39-R10 第 4 条）：下完了的要存上，哪怕这时已经过了截止，不查截止；
+        名额在下载之前查过了（need_record），中间没有别的版本插进来。"""
+        if not downloaded:
+            self.need_record()
         self.records += 1
 
     def known(self, item) -> bool:
@@ -247,3 +250,32 @@ def _read(client, url, params, headers, cap, timeout) -> httpx.Response:
     note_status(response.status_code)
     kept = [(key, value) for key, value in response.headers.multi_items() if key.lower() != "content-encoding"]
     return httpx.Response(response.status_code, headers=kept, content=bytes(body), request=response.request)
+
+
+OPEN_RETRY_SECONDS = 5  # 浏览器打开页面超时或连不上，等几秒再试一次（M39-R13）
+
+
+def is_open_failure(exc) -> bool:
+    """浏览器打开页面没拿到响应：超时、连不上（net::ERR_…）。带状态码的回应（412、403、被拒绝）不是这一种，解析错、选择器找不到等也不是。"""
+    message = str(exc)
+    if "ERR_HTTP_RESPONSE_CODE_FAILURE" in message:  # 拿到了带状态码的响应，是站点的答复
+        return False
+    return type(exc).__name__ == "TimeoutError" or "net::ERR_" in message or message.lstrip().startswith(("Page.goto: Timeout", "Timeout"))
+
+
+def open_again(action, url, listed=False):
+    """浏览器打开一个页面（列表页、详情页都算）：action() 打开它并返回结果。超时或连不上，等 OPEN_RETRY_SECONDS 秒，在同一段里再打开一次，
+    每个页面只多这一次（这一段的截止照旧管着：之后读取层的检查会停）。第二次成了接着读；第二次还不成，原样抛出，照原来的做法处理。
+    不重试：带状态码的回应、解析错、翻页跳页选年度这些页面里的操作（它们不走这里）。每一次失败都记一个 error（http_status 里照实看得到）；
+    失败的原样异常由这里记，调用方不再记。listed：这是列表页，再打开时也记一次列表请求。"""
+    for attempt in (1, 2):
+        try:
+            return action()
+        except Exception as exc:
+            note_error()
+            if attempt == 2 or not is_open_failure(exc):
+                raise
+            time.sleep(OPEN_RETRY_SECONDS)
+            wait(url)
+            if listed:
+                note_list()

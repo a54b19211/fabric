@@ -110,10 +110,11 @@ def test_a_browser_page_counts_the_final_response_status_even_when_it_is_refused
 
 
 def test_a_browser_page_that_cannot_be_opened_counts_an_error(monkeypatch):
+    monkeypatch.setattr(transport, "OPEN_RETRY_SECONDS", 0)
     _browser(monkeypatch, TimeoutError("30000ms"))
     with pytest.raises(TimeoutError):
         web_client.fetch_page(URL)
-    assert transport.SENT["status"] == {"error": 1}
+    assert transport.SENT["status"] == {"error": 2}  # 打开超时再试一次（M39-R13），两次都超时：两个 error
 
 
 def test_note_page_ignores_a_page_without_a_status():
@@ -122,7 +123,8 @@ def test_note_page_ignores_a_page_without_a_status():
     assert transport.SENT["status"] == {}
 
 
-def test_opening_a_list_page_in_the_browser_counts_its_status_or_an_error():
+def test_opening_a_list_page_in_the_browser_counts_its_status_or_an_error(monkeypatch):
+    monkeypatch.setattr(transport, "OPEN_RETRY_SECONDS", 0)
     class Pw:
         def __init__(self, answer):
             self.answer = answer
@@ -136,7 +138,7 @@ def test_opening_a_list_page_in_the_browser_counts_its_status_or_an_error():
     pagination.open_list_page(Pw(None), URL)  # 没有发生导航：不记
     with pytest.raises(TimeoutError):
         pagination.open_list_page(Pw(TimeoutError("t")), URL)
-    assert transport.SENT["status"] == {"200": 1, "error": 1}
+    assert transport.SENT["status"] == {"200": 1, "error": 2}  # 超时的那个打开页面再试了一次（M39-R13）
 
 
 # ---- cde / cde_zdyz：分页控件上的“共 N 条” ----------------------------------------------------------------
