@@ -65,6 +65,14 @@ class BasePaginationDriver(ABC):
         self.page_url = None  # 同上，这一页的网址（只有按“下一页”链接翻页的驱动才记，续读靠它直接取这一页）
         self._from_page, self._from_url = 0, None  # 续读：从第几页读起（resume_at 设）
 
+    reports_bottom_reason = False  # 只有按网址规律翻页的驱动记"列表为什么到头"（M43-R2）；别的翻页方式没有 bottom_reason
+    bottom_reason = None  # last_page_404 / before_history_from / empty_page / max_pages；只记原因，不改任何翻页和停下的判断
+
+    def _bottom(self, reason: str) -> None:
+        """列表到头了，记原因（M43-R2）。不报原因的驱动什么也不记。"""
+        if self.reports_bottom_reason:
+            self.bottom_reason = reason
+
     first_page_rows = None  # 第 1 页实际列出的行数（回执 first_page_rows）；这一次读取不是从第 1 页读起的是 None
     size_override = None  # 补漏（M39-R12）：请求里给的每页条数，比站点配置优先；不给就照站点配置
     last_page = None  # 分页控件上显示的最后一页（回执 last_page）；取不到是 None
@@ -97,15 +105,18 @@ class BasePaginationDriver(ABC):
                 older = any(day and day < history_from for _, day in rows)
                 logger.info(f"  提取到 {len(rows)} 条详情页链接，{len(rows) - len(urls)} 条早于 {history_from}")
                 if not rows:
+                    self._bottom("empty_page")
                     return
                 yield from urls
                 if older:  # 列表从新到旧：这一页已经有早于起点的条目，后面的页全是更早的，不再翻
+                    self._bottom("before_history_from")
                     return
                 continue
             urls = self._extract_detail_urls(page)
             self._note_first_page(len(urls))
             logger.info(f"  提取到 {len(urls)} 条详情页链接")
             if not urls:  # 这一页一条都没有：列表到头了（或页面改版）；不再往后翻，再翻只会得到更多空页或 404
+                self._bottom("empty_page")
                 return
             yield from urls
 
@@ -187,6 +198,8 @@ class UrlPatternDriver(BasePaginationDriver):
       参数: param（参数名，默认 "page"），start（起始值，默认 0）
     """
 
+    reports_bottom_reason = True  # 列表到头的四种情形都在这一路里（M43-R2）
+
     def resume_at(self, page: int, page_url: str | None = None) -> bool:
         self._from_page = page  # 翻页网址按规律生成，第 page 页的网址直接算得出
         return True
@@ -221,6 +234,7 @@ class UrlPatternDriver(BasePaginationDriver):
                 # 站点配置 last_page_404：翻过最后一页时站点回 404，是列表到头了（第 1 页 404 仍是失败）
                 if number and pagination.get("last_page_404") and str(exc).startswith("HTTP 404"):
                     logger.info(f"  第 {number + 1} 页 404：列表到头了")
+                    self._bottom("last_page_404")
                     return
                 raise
             self.page = number
@@ -231,6 +245,7 @@ class UrlPatternDriver(BasePaginationDriver):
             size = self.site_cfg.get("page_size")
             if total_of and self.total and size and (number + 1) * size >= self.total:
                 return
+        self._bottom("max_pages")  # 翻满了站点配置的页数上限，一直没遇到别的到头情形
 
 
 # ===================================================================

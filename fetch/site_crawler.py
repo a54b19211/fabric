@@ -488,13 +488,10 @@ class _Reader:
         self.attachments(links, record_id, None, "site_record", skip_attachments,
                          _parent_context(self.profile, parsed), retry=not record_page)
 
-    def page(self, url, skip_attachments=0, record_page=True):
-        """读一个详情页和它的附件。skip_attachments：续读时这一页前面已读过的附件数；record_page=False：
-        这一页的页面版本上一轮已保存，这次只为拿附件链接和会话重取，不再占版本名额。
-        预算在附件中途用完时，父页面照常保存，抛 _Resume（续读位置指向下一个附件）。"""
+    def open_page(self, url):
+        """打开一个详情页并解析：取页面、解析、多页文章拼上子页、站点对整篇正文的收尾。返回（页面, 解析结果, 子页原件）。
+        不存版本、不占名额；page() 和 ops/spot_check.py（M43-R4，只读核对）共用这一份。"""
         cfg = self.profile
-        if record_page:
-            self.budget.need_record()
         page_data = fetch_page(
             url,
             wait_selector=cfg.get("detail_wait_selector"),
@@ -506,6 +503,16 @@ class _Reader:
         subpages = self.continuation(url, page_data["page"], parsed)
         if cfg.get("markdown_finish") and parsed.get("markdown"):  # 站点对整篇正文的收尾（NMPA：小标题统一定级）
             parsed["markdown"] = cfg["markdown_finish"](parsed["markdown"])
+        return page_data, parsed, subpages
+
+    def page(self, url, skip_attachments=0, record_page=True):
+        """读一个详情页和它的附件。skip_attachments：续读时这一页前面已读过的附件数；record_page=False：
+        这一页的页面版本上一轮已保存，这次只为拿附件链接和会话重取，不再占版本名额。
+        预算在附件中途用完时，父页面照常保存，抛 _Resume（续读位置指向下一个附件）。"""
+        cfg = self.profile
+        if record_page:
+            self.budget.need_record()
+        page_data, parsed, subpages = self.open_page(url)
         html = getattr(page_data["page"], "html_content", "") or ""
         raw = html.encode("utf-8")
         html_sha = hashlib.sha256(raw).hexdigest()
@@ -1067,6 +1074,9 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         # 列表翻到了底（翻过最后一页，或翻到 history_from 以前），不管有没有条目读不到（items_unread）：计划状态据此记
         # bottom_reached_at（M37-R6）。有条目读不到时上面一项是 False
         "bottom_reached": exhausted,
+        # 列表为什么到头（M43-R2）：只在列表翻到了底的这一段记；按网址规律翻页以外的翻页方式没有这一项
+        **({"bottom_reason": reader.driver.bottom_reason}
+           if exhausted and getattr(reader.driver, "bottom_reason", None) else {}),
         "stop_reason": stop,
         "error": error,
         "source_total": getattr(reader.driver, "total", None),
