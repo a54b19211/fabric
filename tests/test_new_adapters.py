@@ -50,9 +50,9 @@ def test_sec_filing_text_keeps_section_headings_and_an_oversized_filing_is_unrea
                         "/submissions/": {"filings": {"recent": recent}}, "q.htm": html,
                         "k.htm": b"<p>" + b"x" * 1100000 + b"</p>"})
     out = list(sec_filings.iter_sec_filings({"site": "sec_filings", "forms": ["10-K", "10-Q"], "tickers": ["PFE"]}))
-    assert out[0] == GroupStart(0) and out[1]["title"] == "PFIZER INC 10-Q（2026-09-27）"
-    assert out[1]["uuid"] == make_uuid("sec_filings:0001-26-1") and "## Item 1. Business" in out[1]["markdown"]
-    assert isinstance(out[2], ItemUnreadable) and "1 MiB" in out[2].reason and len(out) == 3
+    assert out[0] == GroupStart(0) and out[1].site_total == 2 and out[2]["title"] == "PFIZER INC 10-Q（2026-09-27）"  # out[1] 是 GroupInfo
+    assert out[2]["uuid"] == make_uuid("sec_filings:0001-26-1") and "## Item 1. Business" in out[2]["markdown"]
+    assert isinstance(out[3], ItemUnreadable) and "1 MiB" in out[3].reason and out[3].group == "PFE" and len(out) == 4
 
 
 def test_rss_reads_rss_and_atom_items_newest_first_and_reports_a_feed_it_cannot_read(monkeypatch):

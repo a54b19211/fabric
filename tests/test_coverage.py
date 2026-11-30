@@ -38,7 +38,7 @@ def test_the_plates_file_and_the_watches_match_one_to_one():
     found = plates.lint()
     assert found["watches"] == found["in_plates"] == len(catalog.WATCHES) == 61
     assert found["missing"] == [] and found["extra"] == [] and found["tiers"] == TIER_COUNTS
-    assert plates.load()["version"] == "plates.2026-12-01.1"
+    assert plates.load()["version"] == "plates.2026-12-01.2"
 
 
 def test_the_twelve_new_cde_watches_read_the_year_entries_and_the_two_lists():
@@ -247,7 +247,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
-    assert total == {"plates": "plates.2026-12-01.1", "watches": 61, "must_ok": 1, "must_total": 32,
+    assert total == {"plates": "plates.2026-12-01.2", "watches": 61, "must_ok": 1, "must_total": 32,
                      "by_verdict": {"off": 3, "failed": 0, "not_read": 57, "unknown": 0, "ok": 1, "short": 0}}
     assert fake_table == []  # no official count asked for
 
@@ -255,7 +255,8 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
 def test_official_asks_only_the_api_entries_once_each(fake_table):
     rows, _ = coverage.table(official=True)
     assert sorted(fake_table) == sorted(i["watch_id"] for i in plates.load()["plates"] if i["total_from"] == "api")
-    assert sorted(fake_table) == ["ct-drug-trials", "fda-enforcement"]  # fda-crl 站上报总数，不再现调官方
+    # fda-crl 站上报总数，不再现调官方；M48 起 SEC 两个入口也按名单现数（每家一个请求）
+    assert sorted(fake_table) == ["ct-drug-trials", "fda-enforcement", "sec-8k", "sec-filings"]
 
 
 def test_the_command_prints_one_json_per_line_rows_then_the_summary(fake_table, capsys):
@@ -381,10 +382,10 @@ def test_open_is_ignored_on_an_off_tier_watch(monkeypatch):
 
 
 def test_the_plates_totals_after_the_ruling():
-    """裁定后：fda-crl 站上报总数（site），sec-8k、sec-filings 先没有总数（none）。"""
+    """裁定后：fda-crl 站上报总数（site）；sec-8k、sec-filings 原先没有总数（none），M48 按公司现数做好以后改回 api。"""
     items = plates.by_watch()
     assert items["fda-crl"]["total_from"] == "site"
-    assert items["sec-8k"]["total_from"] == items["sec-filings"]["total_from"] == "none"
+    assert items["sec-8k"]["total_from"] == items["sec-filings"]["total_from"] == "api"
 
 
 # ——三个只看不算的数和翻页漏条目的判定例外（M39-R11，coverage_extra）——

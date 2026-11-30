@@ -98,7 +98,7 @@ def test_by_group_rows_gap_is_site_total_minus_stored_minus_skipped():
     companies = [{"code": "A", "name": "甲"}, {"code": "B", "name": "乙"}, {"code": "C", "name": "丙"}, {"code": "R", "name": "人民币"}]
     groups = {"A": {"site_total": 5, "skipped": 1}, "B": {"site_total": 4, "skipped": 0},
               "R": {"site_total": 0, "skipped": 0, "extra": {"rmb_counter_of": "00001"}}}
-    rows = group_counts.build_rows("hkex", companies, groups, {"C": {"u1"}}, {"A": 4, "B": 3})
+    rows = group_counts.build_rows("hkex", companies, groups, {"C": {"u1": "读取失败"}}, {"A": 4, "B": 3})
     by = {r["code"]: r for r in rows}
     assert by["A"]["gap"] == 0 and by["B"]["gap"] == 1  # 乙少存了 1 条
     assert by["C"]["site_total"] is None and by["C"]["gap"] is None and by["C"]["unread"] == 1  # 没读到
@@ -142,7 +142,8 @@ def test_backfill_is_allowed_for_group_sources_with_the_flag_and_the_window_and_
     assert recollect.backfill_supported({"request": {"source_id": "hkex_reports"}})
     assert recollect.backfill_supported({"request": {"source_id": "clinicaltrials"}})
     assert not recollect.backfill_supported({"request": {"source_id": "nmpa"}})
-    assert not recollect.backfill_supported({"request": {"source_id": "sec_8k"}})  # 目录里 M48 才写 backfill
+    assert recollect.backfill_supported({"request": {"source_id": "sec_8k"}})  # M48：SEC 两个来源也是分组读取、可回填
+    assert recollect.backfill_supported({"request": {"source_id": "sec_filings"}})
     monkeypatch.setitem(recollect.WINDOWS, "cninfo", (22, 7))  # 北京时间 22 点到次日 7 点
 
     def at(hour):  # 北京时间 hour 点（12-01）折成 UTC

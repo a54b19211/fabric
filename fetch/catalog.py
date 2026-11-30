@@ -223,9 +223,10 @@ SPECS: tuple[CollectionSpec, ...] = (
           coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}),
     # SEC EDGAR filing 原文（官方 Archives；User-Agent 写明身份）。一家公司一组
     _site("sec_filings", "SEC EDGAR 定期报告（10-K / 10-Q / 20-F）", evidence=("corporate_filing",), group="sec.gov", interval=1.0, coverage={"metadata": "filing 清单", "fulltext": "主文件转文字"},
-          incremental=_BY_GROUP),
-    _site("sec_8k", "SEC EDGAR 临时公告（8-K）", evidence=("corporate_filing",), group="sec.gov",
-          interval=1.0, coverage={"metadata": "filing 清单", "fulltext": "主文件和 EX-99 转文字"}, incremental=_BY_GROUP),
+          incremental=_BY_GROUP, backfill=True),
+    _site("sec_8k", "SEC EDGAR 临时公告（8-K、6-K）", evidence=("corporate_filing",), group="sec.gov",
+          interval=1.0, coverage={"metadata": "filing 清单", "fulltext": "主文件和 EX-99 转文字"}, incremental=_BY_GROUP,
+          backfill=True),
     # 通用 RSS：企业新闻稿（企业披露，不是独立无偏来源）；只用订阅源里的内容
     _site("rss_press", "企业新闻稿（RSS）", evidence=("company_disclosure",), group="rss_press",
           interval=1.0, coverage={"metadata": "订阅源条目", "fulltext": "订阅源给的正文或摘要"}),

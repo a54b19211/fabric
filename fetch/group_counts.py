@@ -19,7 +19,11 @@ from fetch import reconcile
 GROUP_FIELD = {"hkex": "stock_code", "hkex_reports": "stock_code", "sec_8k": "ticker", "sec_filings": "ticker",
                "cninfo": "stock_code"}
 # 平账时从站上数里减去的几项；没登记的来源只减 skipped
-SUBTRACT: dict[str, tuple[str, ...]] = {}
+SUBTRACT: dict[str, tuple[str, ...]] = {"sec_8k": ("unread",), "sec_filings": ("unread",)}
+# "读不到"只算因为超过采集器大小上限（转成文字后超过 1 MiB）没存的；别的原因取不到的另记 fetch_failed，不平账（算缺口）。
+# 港交所没有这个区分：整家公司请求失败时站上数就是空，缺口也是空
+OVERSIZE_ONLY = frozenset({"sec_8k", "sec_filings", "cninfo"})
+OVERSIZE_MARK = "1 MiB"
 STATEMENT_TIMEOUT_MS = 15000
 
 
@@ -41,7 +45,7 @@ def companies_for(source_id: str) -> list[dict]:
 
 
 def receipts(conn, source_id: str, query: str, until) -> tuple[dict, dict]:
-    """最近一个读到底的周期（读到底那一段在 until 之前开始）的回执：({代码: group_counts 一项}, {代码: {读不到的网址}})。"""
+    """最近一个读到底的周期（读到底那一段在 until 之前开始）的回执：({代码: group_counts 一项}, {代码: {读不到的网址: 原因}})。"""
     conn.execute(text(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}"))
     args = {"s": source_id, "q": query, "u": until}
     first = conn.execute(text(f"SELECT max(created_at) FROM fabric_runs WHERE {reconcile._SEGMENT} AND created_at <= :u "
@@ -52,13 +56,13 @@ def receipts(conn, source_id: str, query: str, until) -> tuple[dict, dict]:
                               f"WHERE {reconcile._SEGMENT} AND created_at BETWEEN :f AND :u ORDER BY created_at, id"),
                          {**args, "f": first}).all()
     groups: dict[str, dict] = {}
-    unread: dict[str, set] = {}
+    unread: dict[str, dict] = {}
     for counts, items in found:
         for info in counts or []:
             groups[str(info["key"])] = info
         for item in items or []:
             if item.get("group"):
-                unread.setdefault(str(item["group"]), set()).add(item.get("url"))
+                unread.setdefault(str(item["group"]), {})[item.get("url")] = item.get("reason") or ""
     return groups, unread
 
 
@@ -80,11 +84,15 @@ def build_rows(source_id: str, companies: list[dict], groups: dict, unread: dict
     for company in companies:
         code = str(company["code"])
         info = groups.get(code)
-        failed = len(unread.get(code, ()))
+        failed = unread.get(code) or {}
+        oversize = sum(OVERSIZE_MARK in str(reason) for reason in failed.values())
         site_total = info.get("site_total") if info else None
         skipped = (info.get("skipped") or 0) if info else 0
         row = {"code": code, "name": company.get("name") or (info or {}).get("name") or "", "site_total": site_total,
-               "stored": stored.get(code, 0), "skipped": skipped, "unread": failed}
+               "stored": stored.get(code, 0), "skipped": skipped,
+               "unread": oversize if source_id in OVERSIZE_ONLY else len(failed)}
+        if source_id in OVERSIZE_ONLY:
+            row["fetch_failed"] = len(failed) - oversize
         row["gap"] = None if site_total is None else site_total - row["stored"] - sum(row[name] for name in taken)
         extra = (info or {}).get("extra") or {}
         if extra.get("rmb_counter_of"):

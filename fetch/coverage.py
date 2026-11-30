@@ -122,6 +122,11 @@ def official_total(watch) -> int | None:
             url, params, _ = sources._api_page(request, None, 1, 0)
         elif source == "fda_api_enforcement":
             url, params = _enforcement_request()
+        elif source in ("sec_8k", "sec_filings"):  # M48：名单里每家一个请求，各家这些表单 since 以后的份数相加
+            from fetch.site_profiles import SITE_PROFILES
+            from fetch.sites.sec_filings import official_site_total
+
+            return official_site_total(SITE_PROFILES[source]["api"])
         else:
             return None
         response = transport.get(url, params, timeout=30)

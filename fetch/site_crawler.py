@@ -606,7 +606,8 @@ def _site_results(reader, query, resume_at=0):
         from fetch.api_fields import to_result
 
         fetch = profile["api_fetcher"]
-        api = {**profile.get("api", {}), "proxy": site_proxy(reader.site)}  # 拉取函数自己开浏览器时用它（nccn）
+        # proxy：拉取函数自己开浏览器时用它（nccn）；daily：这一段是增量读取（日常），分页、分份的拉取函数每家只读最新的几份
+        api = {**profile.get("api", {}), "proxy": site_proxy(reader.site), "daily": bool(reader.request.known_stop)}
         # 续读时前 resume_at 条是重放、读取方会丢掉：拉取函数可以只给占位、不读详情页（roche）
         api["resume_at"] = 0 if profile.get("by_group") else resume_at  # 分组读取不重放
         if profile.get("api_resume") == "link":  # 接口响应头 Link 给下一页的地址：续读直接取记下的那一页（fetch.extractors.fda）

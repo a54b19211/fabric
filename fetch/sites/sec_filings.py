@@ -1,4 +1,4 @@
-"""SEC EDGAR 的 filing 原文：生物医药公司的定期报告 10-K / 10-Q / 20-F。8-K 见 fetch/sites/sec_8k.py（同一个读取函数）。
+"""SEC EDGAR 的 filing 原文：生物医药公司的定期报告 10-K / 10-Q / 20-F。8-K、6-K 见 fetch/sites/sec_8k.py（同一个读取函数）。
 
 读法（都是 SEC 公开的官方地址）：company_tickers.json 把股票代码换成 CIK；data.sec.gov/submissions 给出一家公司最近的
 filing 清单（新的在前）；Archives 里取 filing 的主文件（HTML），转成文字。8-K 的新闻稿在附件 EX-99 里，一并取。
@@ -14,12 +14,14 @@ import warnings
 
 from bs4 import BeautifulSoup, Comment, XMLParsedAsHTMLWarning
 
-from fetch import transport
+from fetch import listed, transport
 from fetch.api_fields import record
-from store.record_models import MAX_RECORD_BYTES, GroupStart, ItemUnreadable
+from store.record_models import MAX_RECORD_BYTES, FabricError, GroupInfo, GroupStart, ItemUnreadable
 
 SITE_KEY = "sec_filings"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data/"
+SUBMISSIONS = "https://data.sec.gov/submissions/"
+REFUSED = (403, 412)  # 站点拒绝：立即停（G11）
 _BLOCKS = ["p", "div", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"]  # 单元格里有这些的行，不当一行写
 _CONTAINERS = _BLOCKS + ["tr", "td", "th", "tbody", "thead", "tfoot", "ul", "ol", "body", "html", "section", "center",
                          "blockquote", "pre"]
@@ -36,6 +38,8 @@ TICKERS = ["PFE", "MRK", "LLY", "ABBV", "BMY", "AMGN", "GILD", "REGN", "VRTX", "
 def _get(url, cap=48 * 1024 * 1024):
     agent = os.environ.get("DATAFABRIC_SEC_USER_AGENT", "DataFabric-Research noreply@anthropic.com")
     response = transport.get(url, headers={"User-Agent": agent}, timeout=60, cap=cap)
+    if response.status_code in REFUSED:
+        raise FabricError("site_refused", f"SEC 被站点拒绝：HTTP {response.status_code}")
     response.raise_for_status()
     return response
 
@@ -82,49 +86,135 @@ def _blocks(node, lines):
     flush()
 
 
-def _filing(api, company, cik, row):
-    """一份 filing → 一条记录；主文件读不到或太大，抛 ItemUnreadable。"""
+def _filing(api, company, cik, row, ticker=""):
+    """一份 filing → 一条记录；主文件读不到或太大，抛 ItemUnreadable（带公司代码）。取不到的先再试一次（网络之类的偶发）；
+    转成文字后超过 1 MiB 的是"读不到"（不进缺口），别的原因取不到的写明原因、算缺口（M48 裁定 2）。"""
     base = f"{ARCHIVES}{cik}/{row['accessionNumber'].replace('-', '')}/"
     url = base + row["primaryDocument"]
-    try:
-        body = html_text(_get(url).content)
-        if api.get("exhibits"):
-            names = [item["name"] for item in _get(base + "index.json").json()["directory"]["item"]]
-            for name in sorted(n for n in names if _EXHIBIT_99.search(n)):
-                body += f"\n\n## Exhibit 99 ({name})\n\n" + html_text(_get(base + name).content)
-    except Exception as exc:  # noqa: BLE001 -- 网络、状态码、格式：这一份读不到，接着读下一份
-        raise ItemUnreadable(url, f"SEC filing 读取失败：{type(exc).__name__}") from None
+    for attempt in (1, 2):
+        try:
+            body = html_text(_get(url).content)
+            if api.get("exhibits"):
+                names = [item["name"] for item in _get(base + "index.json").json()["directory"]["item"]]
+                for name in sorted(n for n in names if _EXHIBIT_99.search(n)):
+                    body += f"\n\n## Exhibit 99 ({name})\n\n" + html_text(_get(base + name).content)
+            break
+        except FabricError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 网络、状态码、格式：再试一次，还不行这一份读不到，接着读下一份
+            if attempt == 2:
+                raise ItemUnreadable(url, f"SEC filing 取不到：{type(exc).__name__}", group=ticker or None) from None
     items = f"，Items {row['items']}" if row.get("items") else ""
     title = f"{company} {row['form']}（{row.get('reportDate') or row['filingDate']}{items}）"
     markdown = f"# {title}\n\n{body}"
     if len(json.dumps(markdown, ensure_ascii=False).encode()) > MAX_RECORD_BYTES - 4096:
-        raise ItemUnreadable(url, f"filing 转成文字后 {len(markdown)} 字，超过单条 1 MiB 上限，没有存")
+        raise ItemUnreadable(url, f"filing 转成文字后 {len(markdown)} 字，超过单条 1 MiB 上限，没有存", group=ticker or None)
     return record(api["site"], row["accessionNumber"], title, row["filingDate"], markdown, url,
                   category="公司披露", summary=row.get("primaryDocDescription") or row["form"],
                   extra={k: row.get(k) for k in ("form", "accessionNumber", "filingDate", "reportDate", "items")}
-                  | {"cik": str(cik), "company": company})
+                  | {"cik": str(cik), "company": company, "ticker": ticker})
+
+
+def _base_form(form) -> str:
+    """修订件（8-K/A、6-K/A）和原件按同一种表单算（M48 裁定 1：也采）。"""
+    form = form or ""
+    return form[:-2] if form.endswith("/A") else form
+
+
+def _wanted(api, data) -> list[dict]:
+    """这家 since 以后、forms 里（含修订件）的 filing，新的在前。data 是 submissions 接口的回应；最近清单（recent）往前
+    翻不到 since 时，把历史分片（filings.files，filingTo 不早于 since 的）也读出来数。"""
+    since, filings = api.get("since", "2025-01-01"), data["filings"]
+    tables = [filings["recent"]]
+    dates = filings["recent"].get("filingDate") or []
+    if dates and min(dates) > since:
+        for shard in sorted(filings.get("files") or [], key=lambda item: item.get("filingTo", ""), reverse=True):
+            if shard.get("filingTo", "") >= since:
+                tables.append(_get(SUBMISSIONS + shard["name"]).json())
+    rows = []
+    for table in tables:
+        for i in range(len(table.get("form") or [])):
+            row = {key: values[i] for key, values in table.items() if isinstance(values, list) and i < len(values)}
+            if _base_form(row["form"]) in api["forms"] and row["filingDate"] >= since:
+                rows.append(row)
+    return sorted(rows, key=lambda row: row["filingDate"], reverse=True)
+
+
+def _companies(api) -> list[dict]:
+    """要读的公司 [{"ticker", "cik"}]：配置里给了 tickers（字符串或字典）用它，不然取统一名单（fetch.listed，M46 的清单；清单不在退回写死的代码）。"""
+    given = api.get("tickers")
+    if given is None:
+        return listed.sec_companies()
+    return [item if isinstance(item, dict) else {"ticker": item, "cik": None} for item in given]
+
+
+def _resolve(company, tickers) -> tuple | None:
+    """(CIK, 公司名)；名单里有 CIK 就直接用（不取 company_tickers.json）；没有才用代码换，查不到是 None。"""
+    if company.get("cik"):  # 有 CIK：公司名从 submissions 回应里取
+        return company["cik"], None
+    found = tickers().get(company["ticker"])
+    return (found["cik_str"], found["title"]) if found else None
+
+
+def _ticker_table():
+    """company_tickers.json 取一次（要用到时才取）。"""
+    cache = {}
+
+    def table():
+        if not cache:
+            cache.update({row["ticker"]: row for row in _get("https://www.sec.gov/files/company_tickers.json").json().values()})
+        return cache
+
+    return table
 
 
 def iter_sec_filings(api, start=0):
-    """从第 start 家公司读起：每家先给 GroupStart，再从新到旧给它 since 以后、forms 里的 filing。"""
-    listed = {row["ticker"]: row for row in _get("https://www.sec.gov/files/company_tickers.json").json().values()}
-    tickers = api.get("tickers", TICKERS)
-    for number in range(start, len(tickers)):
+    """从第 start 家公司读起：每家先给 GroupStart，再给 GroupInfo（这家 since 以后、forms 里的 filing 站上有几份），
+    再从新到旧给 filing。日常（api["daily"]，读取方在增量读取时传）每家只给最新 per_company 份；回填、第一周期给全部。"""
+    companies, tickers = _companies(api), _ticker_table()
+    for number in range(start, len(companies)):
+        company = companies[number]
+        ticker = company["ticker"]
         yield GroupStart(number)
-        found = listed.get(tickers[number])
-        url = f"https://data.sec.gov/submissions/CIK{int(found['cik_str']):010d}.json" if found else tickers[number]
         try:
-            recent = _get(url).json()["filings"]["recent"]
-        except Exception as exc:  # noqa: BLE001 -- 这家公司读不到：记下，接着读下一家
-            yield ItemUnreadable(url, f"SEC 公司 filing 清单读取失败：{type(exc).__name__}")
+            resolved = _resolve(company, tickers)
+        except FabricError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 取不到代码对照表：这家读不到，接着下一家
+            yield ItemUnreadable("https://www.sec.gov/files/company_tickers.json", f"SEC 代码对照表读取失败：{type(exc).__name__}", group=ticker)
             continue
-        wanted = [i for i, form in enumerate(recent["form"])
-                  if form in api["forms"] and recent["filingDate"][i] >= api.get("since", "2025-01-01")]
-        for i in wanted[:api.get("per_company", 10)]:  # 一个周期每家最多读这么多份（和 fetch/windows.py 的 GROUP_LIMIT 一样）
+        if resolved is None:
+            yield ItemUnreadable(ticker, "SEC 公司代码查不到 CIK", group=ticker)
+            continue
+        cik, title = resolved
+        url = f"{SUBMISSIONS}CIK{int(cik):010d}.json"
+        try:
+            data = _get(url).json()
+            wanted = _wanted(api, data)
+        except FabricError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 这家公司读不到：记下，接着读下一家
+            yield ItemUnreadable(url, f"SEC 公司 filing 清单读取失败：{type(exc).__name__}", group=ticker)
+            continue
+        name = title or data.get("name") or ticker
+        yield GroupInfo(number, ticker, name, len(wanted), 0, {"cik": str(cik)})
+        for row in wanted[:api.get("per_company") if api.get("daily") else None]:
             try:
-                yield _filing(api, found["title"], found["cik_str"], {key: values[i] for key, values in recent.items()})
+                yield _filing(api, name, cik, row, ticker)
             except ItemUnreadable as unread:
                 yield unread
+
+
+def official_site_total(api) -> int:
+    """ops/coverage.py --official：名单里每家这些表单 since 以后的份数之和。每家 1 个 submissions 请求（有历史分片再加）。
+    任何一家取不到就抛异常（调用方记 unknown）。"""
+    tickers, total = _ticker_table(), 0
+    for company in _companies(api):
+        resolved = _resolve(company, tickers)
+        if resolved is None:
+            raise ValueError("SEC 公司代码查不到 CIK：" + company["ticker"])
+        total += len(_wanted(api, _get(f"{SUBMISSIONS}CIK{int(resolved[0]):010d}.json").json()))
+    return total
 
 
 CONFIG = {
@@ -132,6 +222,6 @@ CONFIG = {
     "source_type": "api",
     "url_pattern": "sec.gov",
     "by_group": True,
-    "api": {"site": SITE_KEY, "forms": ["10-K", "10-Q", "20-F"], "since": "2025-01-01"},
+    "api": {"site": SITE_KEY, "forms": ["10-K", "10-Q", "20-F"], "since": "2025-01-01", "per_company": 10},
     "api_fetcher": iter_sec_filings,
 }
