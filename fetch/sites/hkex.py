@@ -3,7 +3,6 @@
 """
 
 from fetch.extractors.hkex_fetcher import fetch_hkex_announcements
-from fetch.sites.hkex_pharma_list_auto import PHARMA_COMPANIES
 
 SITE_KEY = "hkex"
 
@@ -28,10 +27,14 @@ CONFIG = {
         "skip_headlines": ["展示文件"],
         # 同一句提示语也会出现在普通文件类型（如“公告及通告 - [海外监管公告-其他]”）下，链接到一页只有这句话的 .htm：按标题跳过。
         "skip_titles": ["發行人剛在本網站英文版面發布一項公告，相應中文版本或會／或不會在本版面發布。"],
-        "companies": PHARMA_COMPANIES,
+        # 公司名单每次读取时从 fetch.listed 取（M46 的清单；清单不在时退回 hkex_pharma_list_auto.py 里的 183 家）
+        "companies": None,
     },
 
-    "uid_field": "pdf_url",
+    # 几家公司联名发的同一份公告，每家各存一份（记录号带公司代码）：每家的“站上条数＝已存＋跳过”才对得上（M47 裁定 1）
+    "uid_field": "record_key",
+    # 公司代码进 facts.extra，按公司对账（fetch/group_counts.py）按它分组数
+    "extra_fields": {"stock_code": "stock_code"},
     "field_map": {
         "title": "title",  # 公告真正的标题；文件类型栏（如“公告及通告 - [...]”“月報表”）在 doc_type，放进摘要
         "publish_date": "publish_date",

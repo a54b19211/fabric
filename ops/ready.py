@@ -484,7 +484,19 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
+def quiet_hold() -> dict | None:
+    """禁读标记文件（recollect.QUIET_HOLD，M42、M43 在采的时候项目经理放着）在，就不许跑：闸门要读站点，不能和它们同时（7.0 第 13 条）。
+    只认这个文件，不扫进程。"""
+    if recollect.QUIET_HOLD.exists():
+        return {"error": "quiet_hold", "file": str(recollect.QUIET_HOLD)}
+    return None
+
+
 def main(argv=None) -> int:
+    held = quiet_hold()
+    if held:  # 最先查：还没碰库、没导入业务模块、没发请求
+        recollect.say(held)
+        return 4
     if os.environ.get("FABRIC_DB") != "fabric_check":  # 只许隔离库；还没导入任何业务模块、没连库、没发请求
         recollect.say({"error": "FABRIC_DB_must_be_fabric_check"})
         return 2

@@ -57,6 +57,7 @@ from store.record_models import (
     DupRow,
     EntrySkipped,
     FabricError,
+    GroupInfo,
     GroupStart,
     ItemUnreadable,
     ReRead,
@@ -266,6 +267,7 @@ class _Reader:
         self.skipped: list[dict] = []
         self.position = 0  # 读到第几个父项了（分组读取：这一组里第几条）；停下时的续读位置指向它
         self.group = 0  # 分组读取：读到第几组了；不分组的站点一直是 0
+        self.group_info: dict[int, dict] = {}  # 分组读取：每组（公司）站上多少条（GroupInfo）；同一组续读时再报一次，取后一次
         self.driver = None  # 翻页驱动；它报的站上总行数（分页控件上的“共 N 条”、列表数据报的 total）写进读取结果（source_total）
         # 列表网页站点：这一段在列表上走过的条数（含被跳过的外链、非本栏、重复文章），写进读取结果（rows_listed）；其他读法是 None
         self.rows_listed = None
@@ -303,11 +305,17 @@ class _Reader:
         """拉取函数读不到一条记录（ItemUnreadable）：记下网址和原因，不存版本，读取接着往下走。"""
         self.budget.check()  # 这期间时间用完了：那是停在这一条（续读从这里接），不是这一条读不到
         self.budget.known(None)  # 没存的不算“已存”：连续数清零，“遇到已存的就停”跳不过它
-        self.unread.append({"url": unread.url, "reason": unread.reason})
+        self.unread.append({"url": unread.url, "reason": unread.reason,
+                            **({"group": unread.group} if getattr(unread, "group", None) else {})})
         logger.warning("站点 {} 有一条读不到：{} | {}", self.site, unread.reason, unread.url)
         self.unread_in_a_row += 1
         if self.unread_in_a_row >= SITE_DOWN_AFTER:
             raise FabricError("site_down", f"连续 {SITE_DOWN_AFTER} 条读不出来，站点可能出了故障；最近一条 {unread.url}：{unread.reason}")
+
+    def note_group(self, info) -> None:
+        """分组读取：这一组（一家公司）站上有几条、其中几条跳过（GroupInfo）。同一组续读时再报一次，取后一次。"""
+        self.group_info[info.index] = {"key": info.key, "name": info.name, "site_total": info.site_total,
+                                       "skipped": info.skipped, **({"extra": info.extra} if info.extra else {})}
 
     def note_dup(self, ident) -> None:
         """列表数据直读：读到了站上自己重复的一行，记 1 行重复（计数和受理号记在翻页驱动的 dup_rows、dup_ids 上，进回执）。
@@ -604,6 +612,9 @@ def _site_results(reader, query, resume_at=0):
         if profile.get("api_resume") == "link":  # 接口响应头 Link 给下一页的地址：续读直接取记下的那一页（fetch.extractors.fda）
             api.update(resume_url=reader.resume.get("nx"), progress=reader.api_progress, gate=reader.gate)
         for raw in fetch(api, reader.group) if profile.get("by_group") else fetch(api):
+            if isinstance(raw, GroupInfo):  # 这一组站上有几条：记进回执，不出记录、不占位置
+                reader.note_group(raw)
+                continue
             if isinstance(raw, ItemUnreadable | GroupStart):  # 读不到这一条、接着往下读了 / 新的一组：原样传下去
                 yield raw, None
                 continue
@@ -726,6 +737,7 @@ def _read_site_records(request, reader, start):
                 reader.group, position, skipping = parsed.index, -1, False
                 _group_begins(reader, parsed, group, start_i)
                 continue
+
             yielded, position = yielded or parsed is not None, position + 1  # None：认不出身份的一行，只占一个位置
             page_row = _api_row(reader)
             if skipping or (reader.group == group and position < start_i):
@@ -1072,6 +1084,7 @@ def _site_read_result(request, reader, exhausted, stop, error, resume) -> dict:
         "next_continuation": next_continuation,
         "attachment_coverage": reader.coverage,
         "unread_items": reader.unread,
+        "group_counts": list(getattr(reader, "group_info", {}).values()),
         # 跨页再出现的条目（翻页重叠或列表中途动了，M39-R9、R12）：网址、这一次在第几页、上一次在第几页；补漏时库里已有、没读正文的行数
         "pager_overlaps": getattr(reader, "overlaps", []),
         "fill_known": getattr(reader, "fill_known", 0) if getattr(request, "fill", False) else None,

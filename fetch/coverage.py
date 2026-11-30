@@ -83,6 +83,27 @@ def build_row(watch_id, plate, state, live_stored, tally, official_total=None) -
     }
 
 
+def with_groups(conn, watch, plate, state, row) -> dict:
+    """分组读取的来源（港交所、SEC、巨潮）total_from 是 site 的入口：站上数、跳过、读不到取各家之和，gap 取各家缺口绝对值之和，
+    没读到的家各算 1；每家 gap 都是 0 且读到过底，入口才是 ok（M47-R3）。别的入口原样返回。"""
+    from fetch import group_counts
+    from fetch.catalog import spec
+
+    source = watch.request.source_id
+    if (plate or {}).get("total_from") != "site" or source not in group_counts.GROUP_FIELD or not spec(source).incremental.by_group:
+        return row
+    bottom = state.get("bottom_reached_at")
+    groups, unread = group_counts.receipts(conn, source, watch.request.query, parse_timestamp(bottom)) if bottom else ({}, {})
+    rows = group_counts.build_rows(source, group_counts.companies_for(source), groups, unread, group_counts.stored_by_group(conn, source))
+    total = group_counts.totals(rows)
+    known = any(item["site_total"] is not None for item in rows)
+    site_total, gap = (total["site_total"], total["gap_abs"]) if known else (None, None)
+    row.update(site_total=site_total, skipped=total["skipped"], unread=total["unread"], dup_rows=0, gap=gap)
+    row["verdict"] = verdict(tier=plate.get("tier"), state=state, stored=row["stored"], site_total=site_total, gap=gap,
+                             bottom_reached_at=bottom, tolerance=0)
+    return row
+
+
 def summary(rows) -> dict:
     """最后一行：{"plates": 清单版本号, "watches", "by_verdict", "must_ok", "must_total"}。"""
     must = [row for row in rows if row["tier"] == "must"]
@@ -147,7 +168,7 @@ def table(official: bool = False) -> tuple[list[dict], dict]:
             tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query,
                                           parse_timestamp(bottom)) if counted else None
             tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
-            rows.append(build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id)))
+            rows.append(with_groups(conn, watch, plate, state, build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id))))
     return rows, summary(rows)
 
 
@@ -162,4 +183,4 @@ def row_of(watch_id: str) -> dict:
         counted = bottom and (plate or {}).get("total_from") != "pages"
         tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query, parse_timestamp(bottom)) if counted else None
         tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
-    return build_row(watch_id, plate, state, stored, tally)
+        return with_groups(conn, watch, plate, state, build_row(watch_id, plate, state, stored, tally))

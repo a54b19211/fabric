@@ -43,6 +43,14 @@ def mock_engine():
 
 
 @pytest.fixture(autouse=True)
+def _no_quiet_hold(monkeypatch, tmp_path):
+    """禁读标记文件（服务器上 M42、M43 在采的时候真的放着）不影响测试：指向一个不存在的路径。"""
+    from ops import recollect
+
+    monkeypatch.setattr(recollect, "QUIET_HOLD", tmp_path / "no-quiet-hold")
+
+
+@pytest.fixture(autouse=True)
 def _own_rate_dir(monkeypatch, tmp_path):
     """The rate gate keeps its state in DATAFABRIC_RATE_DIR. A test gets an empty one, so it does not wait for
     another test's last request."""

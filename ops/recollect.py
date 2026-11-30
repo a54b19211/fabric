@@ -47,6 +47,13 @@ UNREAD_LIMIT = 0.005  # 读不到的超过站上总数的 0.5% 就要报产品�
 LOG_DIR = Path("/data/tmp")
 READY_DIR = Path("/data/tmp")  # ops/ready.py 存结果的地方（ready-<时间>.json）；门（ready_refusal）从这里找最近一份
 NOT_READY_EXIT = 3
+QUIET_HOLD = Path("/data/tmp/fabric-quiet-hold")  # 禁读标记文件：在的时候 ops/ready.py 不跑（M42、M43 在采）
+SITE_REFUSED_EXIT = 4  # 站点拒绝（403、412、验证页）：停，报项目经理（G11）
+LIST_CHANGED_EXIT = 2
+# 回填的时段：{来源编号: (开始整点, 结束整点)}，北京时间，跨午夜的开始比结束大。窗口外不读，已读到的位置记在状态里，下次接着读。
+# 港交所：授权书的时段条件到手以后在这里登记；巨潮（M50）：22 点到次日 7 点。
+WINDOWS: dict[str, tuple[int, int]] = {}
+WINDOW_TZ = "Asia/Shanghai"
 
 
 def say(data) -> None:
@@ -79,6 +86,24 @@ def ready_refusal(env) -> dict | None:
         if summary.get("tier") == "must":
             return None if summary.get("ready") is True else {"error": "not_ready"}
     return {"error": "not_ready"}
+
+
+def _now():
+    from datetime import timezone
+
+    return datetime.now(timezone.utc)
+
+
+def window_open(source_id: str, moment) -> bool:
+    """这个来源现在在不在允许回填的时段里；没登记时段的来源总是在。"""
+    from zoneinfo import ZoneInfo
+
+    window = WINDOWS.get(source_id)
+    if window is None:
+        return True
+    hour = moment.astimezone(ZoneInfo(WINDOW_TZ)).hour
+    start, end = window
+    return (start <= hour < end) if start < end else (hour >= start or hour < end)
 
 
 def make_due(key: str) -> None:
@@ -189,9 +214,12 @@ def drive(watch: dict, max_segments: int, max_steps: int = MAX_STEPS) -> dict:
     with records.fabric_engine().begin() as conn:
         since = conn.execute(text("SELECT clock_timestamp()")).scalar()
     make_due(key)
-    ended, state = "step_limit", {}
+    ended, state, stopped_reason = "step_limit", {}, None
     with open(LOG_DIR / f"recollect-{datetime.now():%Y%m%d}-{plan.id}.log", "a", encoding="utf-8") as log:
         for step in range(max_steps):
+            if not window_open(source_id, _now()):  # 时段外：收手，续读位置在状态里，下次接着读
+                ended, stopped_reason = "stopped", "outside_window"
+                break
             ran = source_refresh.refresh_once()
             state = read_state(key)
             log.write(f"{datetime.now():%H:%M:%S} step={step} state={state.get('state')} segments={state.get('segments')} "
@@ -210,7 +238,8 @@ def drive(watch: dict, max_segments: int, max_steps: int = MAX_STEPS) -> dict:
         log.write(f"{datetime.now():%H:%M:%S} end state={ended} error={error}\n")
     return {"watch_id": plan.id, "state": ended, "segments": state.get("segments", 0),
             "source_total": state.get("source_total"), "stored": stored_count(source_id),
-            "http_status": http_status_total(source_id, since), "error": error}
+            "http_status": http_status_total(source_id, since), "error": error,
+            **({"stopped_reason": stopped_reason} if stopped_reason else {})}
 
 
 def fill_supported(watch: dict) -> bool:
@@ -320,8 +349,38 @@ def write_unread(watch_id: str, rows: list[tuple[str, str]]) -> Path:
 
 
 def backfill_supported(watch: dict) -> bool:
-    """回填只给 ClinicalTrials 的计划（按更新日期窗口读的来源里，只有它的查询式可以不带窗口读全量）。"""
-    return watch["request"]["source_id"] == "clinicaltrials"
+    """回填给两类计划：ClinicalTrials（按更新日期窗口读的来源里，只有它的查询式可以不带窗口读全量），和目录里写了 backfill、
+    又是分组读取的来源（港交所两个，M48、M50 起还有 SEC、巨潮；回填周期不带 known_stop，每家读全部）。"""
+    from fetch.catalog import spec
+
+    source = watch["request"]["source_id"]
+    if source == "clinicaltrials":
+        return True
+    found = spec(source)
+    return bool(found.incremental.by_group and found.backfill)
+
+
+def is_group_source(watch: dict) -> bool:
+    from fetch.catalog import spec
+
+    return bool(spec(watch["request"]["source_id"]).incremental.by_group)
+
+
+def check_list_version(plan, resumed: bool) -> dict | None:
+    """分组来源回填：续读位置是“第几家”，名单中间改了序号就错位。开始时把名单版本记进计划状态，续跑时不一样就拒绝。"""
+    from sqlalchemy import text
+
+    from fetch import listed, source_refresh
+    from store import records
+
+    key, current = source_refresh._key(plan), listed.version()
+    noted = read_state(key).get("backfill_list_version")
+    if resumed and noted not in (None, current):
+        return {"watch_id": plan.id, "state": "failed", "error": f"list_changed_during_backfill: 名单版本 {noted} → {current}"}
+    with records.fabric_engine().begin() as conn:
+        conn.execute(text("UPDATE fabric_source_watches SET state = state || jsonb_build_object('backfill_list_version', CAST(:v AS text)) "
+                          "WHERE watch_key = :k"), {"v": current, "k": key})
+    return None
 
 
 def finish_backfill(watch: dict) -> dict:
@@ -333,6 +392,10 @@ def finish_backfill(watch: dict) -> dict:
     rows = cycle_unread(plan.request.source_id, plan.request.query, state["cycle_started_at"])
     path = write_unread(plan.id, rows)
     total = state.get("source_total") or 0
+    if is_group_source(watch):  # 分组来源没有一个总数：取各家站上数之和
+        from fetch import group_counts
+
+        total = sum(row["site_total"] or 0 for row in group_counts.table(plan.id)[0])
     return {"unread": len(rows), "unread_file": str(path), "unread_over_threshold": len(rows) > total * UNREAD_LIMIT,
             "window_checkpoint": state.get("window_checkpoint"), "bottom_reached_at": state.get("bottom_reached_at")}
 
@@ -348,6 +411,10 @@ def backfill(watch: dict, max_segments: int) -> dict:
         resumed = source_refresh.begin_backfill(plan)
     except FabricError as exc:
         return {"watch_id": plan.id, "state": "failed", "error": exc.code + ": " + exc.message}
+    if is_group_source(watch):
+        refused = check_list_version(plan, resumed)
+        if refused:
+            return refused
     result = {**drive(watch, max_segments, BACKFILL_MAX_STEPS), "backfill": "resumed" if resumed else "started"}
     return {**result, **finish_backfill(watch)} if result["state"] == "idle" else result
 
@@ -371,6 +438,16 @@ def backfill_refusal(args, by_id) -> tuple[dict, int] | None:
     if not backfill_supported(by_id[args.watch_ids[0]]):
         return {"error": "backfill_unsupported", "watch_id": args.watch_ids[0]}, 2
     return None
+
+
+def exit_code(results: list[dict], ok: bool) -> int:
+    """退出码：站点拒绝 4（G11，报项目经理）、回填中途名单变了 2、全好 0、其余 1。"""
+    errors = " ".join(str(r.get("error") or "") for r in results)
+    if "site_refused" in errors:
+        return SITE_REFUSED_EXIT
+    if "list_changed_during_backfill" in errors:
+        return LIST_CHANGED_EXIT
+    return 0 if ok else 1
 
 
 def finish(data, code: int) -> int:
@@ -425,7 +502,7 @@ def main(argv=None) -> int:
         say(result)
         results.append(result)
     ok = len(results) == len(args.watch_ids) and all(r["state"] in ("idle", "stopped") for r in results)
-    return finish({"ok": ok, "results": results}, 0 if ok else 1)
+    return finish({"ok": ok, "results": results}, exit_code(results, ok))
 
 
 if __name__ == "__main__":

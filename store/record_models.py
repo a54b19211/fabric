@@ -31,9 +31,9 @@ class ItemUnreadable(FabricError):
     """一次读取里有一条（例如一篇详情页）读不到。逐条读的抓取函数 yield 它而不是 raise，读取接着下一条；
     fetch/site_crawler.py 把网址和原因记进这次读取的 coverage，不为它存版本。"""
 
-    def __init__(self, url: str, reason: str):
+    def __init__(self, url: str, reason: str, group: str | None = None):
         super().__init__("item_unreadable", f"{reason} | {url}")
-        self.url, self.reason = url, reason
+        self.url, self.reason, self.group = url, reason, group  # group：按组读取时这条属于哪家公司（代码）
 
 
 class GroupStart(NamedTuple):
@@ -41,6 +41,19 @@ class GroupStart(NamedTuple):
     fetch/site_crawler.py 把它记进续读位置，下次从这一组接着读。"""
 
     index: int
+
+
+class GroupInfo(NamedTuple):
+    """按组读的抓取函数在每组的 GroupStart 之后给一个：这一组（一家公司）站上有几条、其中几条不当公告跳过（M47-R3）。
+    fetch/site_crawler.py 记进回执的 group_counts，ops/coverage.py --by-group 拿它和库里的数对。
+    key 是公司代码；extra 放别的说明（如人民币柜台对应的港元柜台 rmb_counter_of）。"""
+
+    index: int
+    key: str
+    name: str
+    site_total: int | None
+    skipped: int = 0
+    extra: dict | None = None
 
 
 class DupRow(NamedTuple):

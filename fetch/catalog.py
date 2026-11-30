@@ -82,6 +82,10 @@ _FULL_REREAD = Incremental("full_reread")
 # 每个周期把全部指南的详情页读一遍，已存且没变的不再下载附件）
 _BY_GROUP = Incremental("stop_at_known", by_group=True)
 _SITE_MODES: tuple[ReadMode, ...] = ("ids", "list_pages")
+# 港交所披露易两个来源（hkex、hkex_reports）的请求间隔（秒）：暂定 2 秒（组长定，和原来目录里的值一样，取较大的）。
+# 授权书的条件（间隔、时段、每天上限）到手以后改这里：间隔只许加大；时段在 ops/recollect.py 的 WINDOWS 里登记；
+# 每天上限要另写计数（照 fetch/rate.py 里 openFDA 的做法）。
+HKEX_INTERVAL = 2.0
 
 
 def _site(source_id, name, *, evidence, group, coverage, interval=2.0, incremental=_NEWEST_FIRST,
@@ -195,7 +199,8 @@ SPECS: tuple[CollectionSpec, ...] = (
     # query=records；医药公司清单见站点配置。每个周期读完全部公司，每家最多最新 GROUP_LIMIT 条（fetch.windows），
     # 更老的用 ops/backfill_source.py hkex 补
     _site("hkex", "港交所披露易", evidence=("corporate_filing",), group="hkexnews.hk",
-          coverage={"metadata": "公告列表接口", "fulltext": "公告附件（PDF）"}, incremental=_BY_GROUP, backfill=True),
+          coverage={"metadata": "公告列表接口", "fulltext": "公告附件（PDF）"}, incremental=_BY_GROUP, backfill=True,
+          interval=HKEX_INTERVAL),
     # query=records；行业媒体，不是独立证实来源。已关（DEFAULT_CLOSED、V054）：文章页 403 人机验证，不绕过
     _site("fiercepharma", "Fierce Pharma（RSS）", evidence=("industry_media",), group="fiercepharma.com", coverage={"metadata": "RSS 条目", "fulltext": "文章页"}),
     # query=records；许可未核实
@@ -205,7 +210,8 @@ SPECS: tuple[CollectionSpec, ...] = (
     _site("roche", "Roche Media Releases", evidence=("company_disclosure",), group="roche.com",
           coverage={"metadata": "新闻稿列表", "fulltext": "新闻稿正文"}),
     _site("hkex_reports", "港交所披露易·定期报告", evidence=("corporate_filing",), group="hkexnews.hk",
-          coverage={"metadata": "公告列表接口", "fulltext": "报告 PDF（附件）"}, incremental=_BY_GROUP, backfill=True),
+          coverage={"metadata": "公告列表接口", "fulltext": "报告 PDF（附件）"}, incremental=_BY_GROUP, backfill=True,
+          interval=HKEX_INTERVAL),
     _declared("cninfo", "巨潮资讯（沪深北公告与财报）", ("corporate_filing",), "cninfo.com.cn", 2.0),
     # openRxiv 官方接口（api.biorxiv.org），两个站一个读法；只存标题和摘要
     _site("biorxiv", "bioRxiv", evidence=("preprint",), group="biorxiv.org", interval=1.0,

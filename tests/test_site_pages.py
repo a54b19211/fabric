@@ -213,6 +213,8 @@ def _hkex_stub(monkeypatch, overrides=None, rows_of=None):
             raise rows
 
         class Reply:
+            status_code, content = 200, b"{}"
+
             def raise_for_status(self):
                 pass
 
@@ -228,11 +230,11 @@ def _hkex_stub(monkeypatch, overrides=None, rows_of=None):
 def _hkex_read(monkeypatch, overrides=None, rows_of=None, start=0):
     """用替身接口读一遍 hkex 的拉取函数，返回 (读到的公告，不含每家公司开头的 GroupStart, 发出的请求参数)。"""
     from fetch.extractors import hkex_fetcher
-    from store.record_models import GroupStart
+    from store.record_models import GroupInfo, GroupStart
 
     api, sent = _hkex_stub(monkeypatch, overrides, rows_of)
     items = list(hkex_fetcher.fetch_hkex_announcements(api, start))
-    return [item for item in items if not isinstance(item, GroupStart)], sent
+    return [item for item in items if not isinstance(item, GroupStart | GroupInfo)], sent
 
 
 def test_hkex_end_date_defaults_to_today_and_is_sent_as_yyyymmdd(monkeypatch):
@@ -302,11 +304,11 @@ def test_hkex_a_company_is_a_group_and_a_read_can_start_at_any_company_without_a
     api, sent = _hkex_stub(monkeypatch)
     items = list(hkex_fetcher.fetch_hkex_announcements(api))
     assert [i for i in items if isinstance(i, GroupStart)] == [GroupStart(0), GroupStart(1)]
-    assert items.index(GroupStart(1)) == 2 and len(sent) == 2  # 第 0 组：GroupStart + 一条公告（展示文件跳过），第 1 组在后
+    assert items.index(GroupStart(1)) == 3 and len(sent) == 2  # 第 0 组：GroupStart、GroupInfo + 一条公告（展示文件跳过），第 1 组在后
     api, sent = _hkex_stub(monkeypatch)
     rest = list(hkex_fetcher.fetch_hkex_announcements(api, 1))
-    assert [i for i in rest if isinstance(i, GroupStart)] == [GroupStart(1)] and len(rest) == 2
-    assert rest[1]["stock_code"] == "01177" and len(sent) == 1 and sent[0]["stockId"] == 6833
+    assert [i for i in rest if isinstance(i, GroupStart)] == [GroupStart(1)] and len(rest) == 3  # GroupStart、GroupInfo、一条公告
+    assert rest[2]["stock_code"] == "01177" and len(sent) == 1 and sent[0]["stockId"] == 6833
 
 
 def test_hkex_the_rmb_counter_of_a_dual_counter_stock_is_not_read_again_but_a_lone_8xxxx_code_is(monkeypatch):
@@ -320,11 +322,13 @@ def test_hkex_the_rmb_counter_of_a_dual_counter_stock_is_not_read_again_but_a_lo
     assert [a["stock_code"] for a in announcements] == ["06618", "80737"]
 
 
-def test_hkex_a_joint_announcement_under_two_companies_is_given_once(monkeypatch):
-    """联合公告会出现在几家公司名下，指向同一个 PDF：同一个文件只给一次，不然同一条记录一次读两遍。"""
+def test_hkex_a_joint_announcement_under_two_companies_is_given_once_for_each_company(monkeypatch):
+    """联名公告出现在几家公司名下，指向同一个 PDF：每家各给一条（记录号带公司代码，M47 裁定 1），这样每家“站上条数＝已存＋跳过”对得上，
+    也不会因为续读切段、先读到哪家不同而来回变版本。"""
     rows = {1000001102: HKEX_ROWS[:1], 6833: HKEX_ROWS[:1]}
     announcements, _ = _hkex_read(monkeypatch, rows_of=rows.get)
-    assert len(announcements) == 1
+    assert len(announcements) == 2 and announcements[0]["pdf_url"] == announcements[1]["pdf_url"]
+    assert announcements[0]["record_key"] != announcements[1]["record_key"]
 
 
 # ── NCCN 指南（nccn）────────────────────────────────────────────────────

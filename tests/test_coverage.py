@@ -222,6 +222,10 @@ def test_stored_counts_count_by_source_for_a_sole_watch_and_by_entry_otherwise_w
 
 @pytest.fixture
 def fake_table(monkeypatch):
+    from fetch import group_counts
+
+    monkeypatch.setattr(group_counts, "receipts", lambda *a: ({}, {}))  # 分组来源（港交所）按公司的数：这些测试里没有
+    monkeypatch.setattr(group_counts, "stored_by_group", lambda *a: {})
     monkeypatch.setattr(coverage.records, "fabric_engine", lambda: FakeEngine())
     monkeypatch.setattr(coverage, "_states", lambda conn, watches: {
         "cde-ftjpz": {"state": "idle", "source_total": 146, "bottom_reached_at": "2026-11-25T14:46:53+00:00",
