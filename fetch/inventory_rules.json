@@ -1,0 +1,7 @@
+{
+  "note": "家底页（M55）取日期的规则，人写。默认：来源发布日期（source_published_at），没有取事件时间（event_time），两样都没有的排最后。例外按入口写在 by_watch：全球临床试验按官方最近修改日期（source_updated_at）排，这样最新是最近有动静的试验（产品 11-30 夜裁定 12）。",
+  "default": ["source_published_at", "event_time"],
+  "by_watch": {
+    "ct-drug-trials": ["source_updated_at"]
+  }
+}

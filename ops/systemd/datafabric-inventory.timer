@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Data-Fabric inventory snapshot (M55), after the collection window
+
+# NOT installed and NOT enabled (see datafabric-inventory.service).
+
+[Timer]
+OnCalendar=*-*-* 22:00:00 UTC
+Persistent=true
+Unit=datafabric-inventory.service
+
+[Install]
+WantedBy=timers.target

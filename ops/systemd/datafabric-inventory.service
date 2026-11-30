@@ -1,0 +1,18 @@
+[Unit]
+Description=Data-Fabric inventory snapshot (M55): one row per source watch plus the newest 20 samples, read by the radar's data-holdings page
+After=network.target
+
+# NOT installed and NOT enabled. Enabling the timer needs the owner's OK; until then the project manager runs
+#   FABRIC_DB=fabric scripts/fabric.sh run ops/inventory.py snapshot
+# by hand at the end of each collection night.
+# Environment (runtime.env): DATAFABRIC_DATABASE_URL. Paths: this host's checkout and venv.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/fabric
+EnvironmentFile=%h/.config/datafabric-publication/runtime.env
+Environment=PYTHONUNBUFFERED=1
+Environment=FABRIC_DB=fabric
+ExecStart=/data/projects/fabric/.venv/bin/python ops/inventory.py snapshot
+TimeoutStartSec=1800
+UMask=0077
