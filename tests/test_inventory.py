@@ -30,17 +30,21 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(coverage, "table", lambda official=False: (coverage_rows(ct_drug_trials=7, fda_crl=3), {}))
     monkeypatch.setattr(records, "fabric_engine", lambda: object())
 
-    def run(engine, sql, params):
+    def run(engine, sql, params, timeout=None):
         seen.append(sql)
+        if "ORDER BY published_seq DESC LIMIT 1" in sql:
+            return [{"published_seq": 100}]
         if "min(d)" in sql:
             return [{"entry": None, "lo": "2015-01-01", "hi": "2026-11-20"}]
         if "row_number()" in sql:
             return [{"version_id": "a" * 64, "entry": None, "d": "2026-11-20"}, {"version_id": "b" * 64, "entry": None, "d": None}]
         if "SELECT version_id, source_record_id" in sql:
             return [{"version_id": "a" * 64, "source_record_id": "NCT1", "title": "", "url": "https://x/NCT1", "body": "简介",
-                     "trial_id": "NCT1", "official_title": "A study", "attachments": None},
+                     "trial_id": "NCT1", "official_title": "A study", "attachments": None, "entry": None, "d": "2026-11-20",
+                     "received_at": NOW},
                     {"version_id": "b" * 64, "source_record_id": "r2", "title": "有标题", "url": "https://x/r2", "body": None,
-                     "trial_id": None, "official_title": None, "attachments": ["https://x/f/a.pdf"]}]
+                     "trial_id": None, "official_title": None, "attachments": ["https://x/f/a.pdf"], "entry": None, "d": None,
+                     "received_at": NOW}]
         if "SELECT source_record_id, payload->>'title'" in sql:
             return [{"source_record_id": "https://x/f/a.pdf", "title": "附件一"}]
         if "payload - 'raw_content'" in sql:
@@ -61,6 +65,7 @@ def test_snapshot_numbers_are_the_coverage_numbers(stubbed):
     assert by_id["hkex"]["stored"] == 0 and by_id["hkex"]["verdict"] == "not_read"
     assert by_id["ct-drug-trials"]["scheduled"] is True and by_id["hkex"]["scheduled"] is False  # 默认只调度必采档
     assert by_id["ct-drug-trials"]["earliest_date"] == "2015-01-01" and by_id["hkex"]["earliest_date"] is None
+    assert by_id["ct-drug-trials"]["source_seq"] == 100  # 先记序号再对账：轻数从这个序号往后数
 
 
 def test_samples_untitled_trial_and_attachment_names(stubbed):
@@ -82,12 +87,12 @@ def test_record_keys_only_facts_plus_three_outer_keys(stubbed):
 def test_a_timeout_falls_back_to_insert_order_and_never_blanks(monkeypatch, stubbed):
     inner = inventory._run
 
-    def run(engine, sql, params):
+    def run(engine, sql, params, timeout=None):
         if "min(d)" in sql or "row_number()" in sql:
             raise OperationalError("select", {}, Exception("canceling statement due to statement timeout"))
-        if "ORDER BY published_seq DESC LIMIT" in sql:
+        if "ORDER BY published_seq DESC LIMIT :k" in sql:
             return [{"version_id": "a" * 64, "entry": None}]
-        return inner(engine, sql, params)
+        return inner(engine, sql, params, timeout)
 
     monkeypatch.setattr(inventory, "_run", run)
     snap = inventory.build_snapshot(official=False, now=NOW)
@@ -130,3 +135,90 @@ def test_inventory_route_is_registered_and_read_only():
 
     routes = {(r.path, tuple(sorted(r.methods))) for r in app.routes if hasattr(r, "methods")}
     assert ("/api/fabric/collection/inventory", ("GET",)) in routes
+    mine = {(p, m) for p, m in routes if p.startswith("/api/fabric/collection/inventory")}
+    assert {m for _, ms in mine for m in ms} == {"GET"} and len(mine) == 4  # 快照、轻数、看表、点开全文：只有读，没有写
+
+
+# ——跟着采集走的轻数（fetch/inventory_live.py）——
+
+
+@pytest.fixture
+def live_world(monkeypatch):
+    """快照表里有 clinicaltrials（起点序号 100，对账 7 条）和 cde_xxgk 两个计划（起点 50）；库查询按语句内容给固定行，数一数各问了几次。"""
+    from fetch import inventory_live as live
+
+    asked = {"n": 0, "mode": "ok"}
+    live._cache.update(at=0.0, value=None)
+    live._last.clear()
+    monkeypatch.setattr(records, "fabric_engine", lambda: object())
+    base = [{"watch_id": "ct-drug-trials", "source_id": "clinicaltrials", "stored": 7, "source_seq": 100},
+            {"watch_id": "cde-xxgk-1", "source_id": "cde_xxgk", "stored": 5, "source_seq": 50},
+            {"watch_id": "cde-xxgk-2", "source_id": "cde_xxgk", "stored": 9, "source_seq": 50}]
+
+    def run(engine, sql, params, timeout=None):
+        asked["n"] += 1
+        assert timeout == "2s", "每条轻查询 2 秒超时"
+        if asked["mode"] == "timeout" and "fabric_inventory_watch" not in sql:
+            raise OperationalError("select", {}, Exception("canceling statement due to statement timeout"))
+        if "fabric_inventory_watch" in sql:
+            return base
+        if "ORDER BY published_seq DESC LIMIT 1" in sql:
+            return [{"seq": 130 if params["s"] == "clinicaltrials" else 60, "received_at": NOW, "age": 30.0,
+                     "entry": "https://www.cde.org.cn/main/xxgk/listpage/4b5255eb0a84820cef4ca3e8b6bbe20c"}]
+        if "count(*) AS n FROM fabric_versions v" in sql:
+            return [{"n": 3}]
+        if "GROUP BY 1" in sql:
+            return [{"entry": "https://www.cde.org.cn/main/xxgk/listpage/4b5255eb0a84820cef4ca3e8b6bbe20c", "n": 4}]
+        if "SELECT version_id FROM fabric_versions" in sql:
+            return [{"version_id": "a" * 64}]
+        if "SELECT version_id, source_record_id" in sql:
+            return [{"version_id": "a" * 64, "source_record_id": "r", "title": "标题", "url": "https://x", "body": "正文", "trial_id": None,
+                     "official_title": None, "attachments": None, "entry": None, "d": "2026-11-30", "received_at": NOW}]
+        return []
+
+    monkeypatch.setattr(inventory, "_run", run)
+    return live, asked
+
+
+def test_live_counts_are_the_snapshot_plus_what_came_after(live_world):
+    live, asked = live_world
+    got = live.live(force=True)
+    ct, cde = got["sources"]["clinicaltrials"], got["sources"]["cde_xxgk"]
+    assert ct["added"] == {"ct-drug-trials": 3}  # 序号从 100 到 130：新出现 3 条
+    assert cde["added"]["cde-xxgk-2"] == 4 and cde["added"]["cde-xxgk-1"] == 0 and sum(cde["added"].values()) == 4  # 几个计划共用一个来源：按入口拆
+    assert ct["samples"][0]["title"] == "标题" and ct["newest_at"] and ct["collecting_plan"] == "ct-drug-trials"
+    assert cde["collecting_plan"] == "cde-xxgk-2"  # 最新一条的入口就是正在采的那个
+
+
+def test_live_asks_the_database_once_a_minute_however_many_look(live_world):
+    live, asked = live_world
+    live.live(force=True)
+    after_first = asked["n"]
+    for _ in range(50):
+        live.live()
+    assert asked["n"] == after_first  # 60 秒内同一份，不再问库
+
+
+def test_live_timeout_keeps_the_last_value_with_its_time(live_world):
+    live, asked = live_world
+    first = live.live(force=True)
+    asked["mode"] = "timeout"
+    second = live.live(force=True)
+    ct1, ct2 = first["sources"]["clinicaltrials"], second["sources"]["clinicaltrials"]
+    assert ct2["added"] == ct1["added"] and ct2["added_as_of"] == ct1["added_as_of"]  # 沿用上一次，时刻还是上一次的
+    assert ct2["samples"] == ct1["samples"] and ct2["samples_as_of"] == ct1["samples_as_of"]
+
+
+def test_live_never_read_and_timing_out_is_none_not_a_made_up_number(live_world):
+    live, asked = live_world
+    asked["mode"] = "timeout"
+    got = live.live(force=True)
+    ct = got["sources"]["clinicaltrials"]
+    assert ct["added"] is None and ct["samples"] == [] and ct["newest_at"] is None
+
+
+def test_live_too_many_new_rows_are_not_split_by_entry(live_world, monkeypatch):
+    live, asked = live_world
+    monkeypatch.setattr(live, "CAP", 4)  # 新行数到了上限：不拆入口，这一轮这些计划是 None（沿用上一次）
+    got = live.live(force=True)
+    assert set(got["sources"]["cde_xxgk"]["added"].values()) == {None}

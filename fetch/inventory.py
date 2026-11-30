@@ -52,10 +52,11 @@ def date_sql(fields: list[str]) -> str:
     return f"NULLIF(substring(COALESCE({parts}) from '^[0-9]{{4}}(?:-[0-9]{{2}}(?:-[0-9]{{2}})?)?'), '')"
 
 
-def _run(engine, sql: str, params: dict):
-    """一条只读查询，自己一个事务，60 秒封顶。超时或出错抛 DBAPIError，不影响别的查询。"""
+def _run(engine, sql: str, params: dict, timeout: str = TIMEOUT):
+    """一条只读查询，自己一个事务，默认 60 秒封顶（夜里的重账）；页面上跟着采集走的轻查询传 2s（fetch/inventory_live.py）。
+    超时或出错抛 DBAPIError，不影响别的查询。"""
     with engine.begin() as conn:
-        conn.execute(text(f"SET LOCAL statement_timeout = '{TIMEOUT}'"))
+        conn.execute(text(f"SET LOCAL statement_timeout = '{timeout}'"))
         return list(conn.execute(text(sql), params).mappings())
 
 
@@ -123,26 +124,27 @@ def title_of(row: dict) -> str:
     return name or row["source_record_id"] or ""
 
 
-def details(engine, source_id: str, version_ids: list[str]) -> dict[str, dict]:
-    """这些版本（主键读）的标题、网址、正文开头 500 字、附件名。"""
+def details(engine, source_id: str, version_ids: list[str], fields: list[str] | None = None, timeout: str = TIMEOUT) -> dict[str, dict]:
+    """这些版本（主键读）的标题、网址、正文开头 500 字、附件名、入口、日期（fields 给的字段）、采到时间。"""
     sql = ("SELECT version_id, source_record_id, payload->>'title' AS title, payload->>'source_url' AS url, "
+           f"{_entry_sql()} AS entry, {date_sql(fields or rules()['default'])} AS d, received_at, "
            "left(payload->>'clean_text', 500) AS body, payload->'facts'->>'trial_id' AS trial_id, "
            "payload->'facts'->>'official_title' AS official_title, payload->'facts'->'attachment_record_ids' AS attachments "
            "FROM fabric_versions WHERE version_id = ANY(:ids)")
-    rows = {row["version_id"].strip(): dict(row) for row in _run(engine, sql, {"ids": version_ids})}
-    names = attachment_names(engine, source_id, {i for row in rows.values() for i in (row["attachments"] or [])[:ATTACHMENTS]})
+    rows = {row["version_id"].strip(): dict(row) for row in _run(engine, sql, {"ids": version_ids}, timeout)}
+    names = attachment_names(engine, source_id, {i for row in rows.values() for i in (row["attachments"] or [])[:ATTACHMENTS]}, timeout)
     for row in rows.values():
         row["attachment_names"] = [names.get(i) or i.rsplit("/", 1)[-1] for i in (row["attachments"] or [])[:ATTACHMENTS]]
     return rows
 
 
-def attachment_names(engine, source_id: str, record_ids: set[str]) -> dict[str, str]:
+def attachment_names(engine, source_id: str, record_ids: set[str], timeout: str = TIMEOUT) -> dict[str, str]:
     """附件记录号 → 附件标题（现行版本，按唯一索引 source_id + 记录号读）。"""
     if not record_ids:
         return {}
     sql = ("SELECT source_record_id, payload->>'title' AS title FROM fabric_versions WHERE source_id = :s AND NOT is_demo "
            "AND replaced_by IS NULL AND source_record_id = ANY(:ids)")
-    return {row["source_record_id"]: row["title"] for row in _run(engine, sql, {"s": source_id, "ids": sorted(record_ids)}) if row["title"]}
+    return {row["source_record_id"]: row["title"] for row in _run(engine, sql, {"s": source_id, "ids": sorted(record_ids)}, timeout) if row["title"]}
 
 
 def first_keys(engine, version_id: str) -> list[str]:
@@ -172,13 +174,13 @@ def official_totals(rows: list[dict], watches: dict, previous: dict[str, int | N
     return rows
 
 
-def watch_row(row: dict, watch, plate: dict | None, scheduled: bool, version: str, at: datetime) -> dict:
+def watch_row(row: dict, watch, plate: dict | None, scheduled: bool, version: str, at: datetime, seq: int | None = None) -> dict:
     """对账行加上快照要的几项：来源、会不会被调度、清单版本、时间。数字原样。"""
     return {"watch_id": row["watch_id"], "source_id": watch.request.source_id, "tier": row["tier"], "scheduled": scheduled,
             "plates_version": version, "state": row["state"], "verdict": row["verdict"], "stored": row["stored"],
             "site_total": row["site_total"], "gap": row["gap"], "earliest_date": None, "latest_date": None,
             "last_success_at": row["last_success_at"], "bottom_reached_at": row["bottom_reached_at"], "record_keys": [],
-            "snapshot_at": at}
+            "source_seq": seq, "snapshot_at": at}
 
 
 def sample_rows(watch_id: str, picked: list[dict], found: dict[str, dict]) -> list[dict]:
@@ -221,17 +223,32 @@ def source_part(engine, source_id: str, group: list, errors: list, year: int) ->
     return found_span, picked
 
 
+def head_seqs(engine, source_ids: list[str]) -> dict[str, int | None]:
+    """每个来源现在最大的发布序号（唯一索引 source_id + published_seq 倒着读第一条）。快照记下它，跟着采集走的轻数从这里往后数。"""
+    out = {}
+    for source_id in source_ids:
+        try:
+            rows = _run(engine, "SELECT published_seq FROM fabric_versions WHERE source_id = :s ORDER BY published_seq DESC LIMIT 1", {"s": source_id})
+            out[source_id] = rows[0]["published_seq"] if rows else 0
+        except DBAPIError:
+            out[source_id] = None
+    return out
+
+
 def build_snapshot(official: bool = True, now: datetime | None = None, previous: dict | None = None, ask=None) -> dict:
     """算整份快照，不写库。返回 {"watches": [...], "samples": {watch_id: [...] | None}, "errors": [...], "snapshot_at"}。
     samples 里某个入口是 None：这个入口这次没取到样例，写入时保留它上一次的。"""
     now = now or datetime.now(timezone.utc)
-    rows, _ = coverage.table()
     watches = {watch.id: watch for watch in source_refresh.catalog_watches()}
+    engine = records.fabric_engine()
+    heads = head_seqs(engine, sorted({watch.request.source_id for watch in watches.values()}))  # 先记序号再对账：之后新入库的算"之后"
+    rows, _ = coverage.table()
     by_plate, tiers, version = plates.by_watch(), plates.enabled_tiers(), plates.load()["version"]
     if official:
         rows = official_totals(rows, watches, previous or {}, ask)
     out = [watch_row(row, watches[row["watch_id"]], by_plate.get(row["watch_id"]),
-                     bool(by_plate.get(row["watch_id"])) and plates.is_scheduled(by_plate[row["watch_id"]], tiers), version, now)
+                     bool(by_plate.get(row["watch_id"])) and plates.is_scheduled(by_plate[row["watch_id"]], tiers), version, now,
+                     heads.get(watches[row["watch_id"]].request.source_id))
            for row in rows if row["watch_id"] in watches]
     by_id = {row["watch_id"]: row for row in out}
     grouped: dict[str, list] = {}
@@ -240,7 +257,6 @@ def build_snapshot(official: bool = True, now: datetime | None = None, previous:
             grouped.setdefault(row["source_id"], []).append((row["watch_id"], watches[row["watch_id"]].request.query))
     samples: dict = {row["watch_id"]: [] for row in out}
     errors: list = []
-    engine = records.fabric_engine()
     for source_id, group in grouped.items():
         found_span, picked = source_part(engine, source_id, group, errors, now.year)
         for watch_id, (lo, hi) in found_span.items():
@@ -271,7 +287,7 @@ def previous_totals(engine) -> dict[str, int | None]:
 
 
 WATCH_COLUMNS = ("watch_id", "source_id", "tier", "scheduled", "plates_version", "state", "verdict", "stored", "site_total", "gap",
-                 "earliest_date", "latest_date", "last_success_at", "bottom_reached_at", "record_keys", "snapshot_at")
+                 "earliest_date", "latest_date", "last_success_at", "bottom_reached_at", "record_keys", "source_seq", "snapshot_at")
 
 
 def write_snapshot(engine, snap: dict) -> None:

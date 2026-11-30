@@ -1,6 +1,8 @@
 """家底页读的每日快照（M55-R2）：GET /api/fabric/collection/inventory，读令牌。只读两张小表，不碰版本大表。"""
 
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
 
 from api.routers.fabric import _call, require_read
 
@@ -14,3 +16,28 @@ def collection_inventory():
     from fetch.inventory import read
 
     return _call(read)
+
+
+@router.get("/inventory/live", dependencies=[Depends(require_read)])
+def collection_inventory_live():
+    """跟着采集走的轻数：每个入口"快照以后新入库几条"、每个来源最近一次采到的时间、最新 20 条；每项带它是几点读的。
+    同一份结果缓存 60 秒，每条查询走索引、2 秒超时（fetch/inventory_live.py）。"""
+    from fetch.inventory_live import live
+
+    return _call(live)
+
+
+@router.get("/inventory/rows", dependencies=[Depends(require_read)])
+def collection_inventory_rows(plans: Annotated[list[str], Query(min_length=1)], paths: Annotated[list[str], Query()] = (), cursor: str | None = None):
+    """小窗看表：这几个计划（一个栏目）的记录，最新入库的在前，一页 50 行，游标往后翻；每行是 paths 里那些键路径的值（太长的截断）。只读。"""
+    from fetch.inventory_rows import cached_page
+
+    return _call(cached_page, list(plans), list(paths), cursor)
+
+
+@router.get("/inventory/value", dependencies=[Depends(require_read)])
+def collection_inventory_value(version: str, path: str):
+    """小窗里点开一个被截断的单元格：这一条版本里这个键路径的全文。只读。"""
+    from fetch.inventory_rows import value
+
+    return _call(value, version, path)
