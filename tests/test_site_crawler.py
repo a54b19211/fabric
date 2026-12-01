@@ -1155,3 +1155,54 @@ def test_nmpa_consultation_takes_drug_and_general_sub_columns_but_not_device_or_
                                                                        (cosmetic, "outside_column")]
     opened = [u for u, _ in fake_web["fetch"]]
     assert device not in opened and cosmetic not in opened
+
+# ——附件连续被拒（M44）——
+
+
+def attachment_reader(monkeypatch, outcomes):
+    import httpx
+
+    from fetch import rate, site_crawler
+    from store.record_models import FetchRequest
+
+    monkeypatch.setattr(rate, "wait", lambda *a, **k: None)
+    seq = iter(outcomes)
+
+    def download(url, **kwargs):
+        outcome = next(seq)
+        if isinstance(outcome, int):
+            raise httpx.HTTPStatusError("x", request=httpx.Request("GET", url), response=httpx.Response(outcome))
+        raise outcome
+
+    monkeypatch.setattr(site_crawler, "download_pdf", download)
+    return site_crawler._Reader(FetchRequest(source_id="nmpa", query="by_url", source_record_ids=["https://www.nmpa.gov.cn/xxgk/ggtg/1.html"]))
+
+
+def link(n):
+    return {"url": f"https://www.nmpa.gov.cn/a{n}.pdf", "name": f"a{n}"}
+
+
+def test_one_or_two_refused_attachments_do_not_stop_the_entry(monkeypatch):
+    reader = attachment_reader(monkeypatch, [403, 412])
+    assert [reader.attachment(link(n), "p", None, "x")["status"] for n in (1, 2)] == ["download_failed"] * 2
+    assert [c["error"] for c in reader.coverage] == ["site_refused_403", "site_refused_412"]
+
+
+def test_three_refused_attachments_in_a_row_stop_the_entry_as_site_refused(monkeypatch):
+    from fetch import source_refresh
+
+    reader = attachment_reader(monkeypatch, [403, 403, 412])
+    reader.attachment(link(1), "p", None, "x")
+    reader.attachment(link(2), "p", None, "x")
+    with pytest.raises(FabricError) as stopped:
+        reader.attachment(link(3), "p", None, "x")
+    assert stopped.value.code == "site_refused" and "连续 3 次" in stopped.value.message
+    error = {"code": stopped.value.code, "message": stopped.value.message}
+    assert source_refresh.site_refused(type("R", (), {"coverage": {}, "error": error})())  # 调度据此把入口置 blocked
+
+
+def test_a_dead_link_or_a_success_in_between_resets_the_count(monkeypatch):
+    reader = attachment_reader(monkeypatch, [403, 403, RuntimeError("HTTP 404"), 403, 403])
+    for n in range(1, 6):
+        reader.attachment(link(n), "p", None, "x")  # never raises: no three refused in a row
+    assert reader.refused_in_a_row == 2

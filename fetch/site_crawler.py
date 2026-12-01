@@ -43,6 +43,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
+import httpx
 from loguru import logger
 
 from fetch import transport
@@ -233,6 +234,16 @@ def _record(record_id, data) -> ArchiveRecord:
     )
 
 
+ATTACHMENT_REFUSED_AFTER = 3  # 同一次读取里，同一个站的附件连续这么多次被站点拒绝（403、412），就停这个入口并报（M44）
+
+
+def _refused_code(exc) -> str | None:
+    """附件下载抛的错是不是站点拒绝：HTTP 403 或 412 返回状态码，其他返回 None。"""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (403, 412):
+        return str(exc.response.status_code)
+    return None
+
+
 class _Resume(transport.Stop):
     """预算在某一父项的附件中途用完：attachment 是下一个要读的附件序号；page_recorded 表示这一页的
     页面版本已经保存，续读时只为拿附件链接和会话重取页面，不再占版本名额（否则 max_records=1
@@ -262,6 +273,7 @@ class _Reader:
         # 本次读取里读不到的条目（网址 + 原因），同样只记在读取结果里，不存版本
         self.unread: list[dict] = []
         self.unread_in_a_row = 0  # 连续读不到的条数；读到一条就清零
+        self.refused_in_a_row = 0  # 连续被站点拒绝（403、412）的附件数；下到一个或别的错就清零（M44）
         # 列表里指向别的网站的条目（NMPA 栏目里转链到药审中心、医保局、市场监管总局的文件）：不读不存，记在读取结果里。
         # 用本站的提取器读别站页面读不出正文，以前存下来的是通用兜底抽出的整页文字
         self.skipped: list[dict] = []
@@ -399,13 +411,19 @@ class _Reader:
         except ValueError as exc:
             status = {"response_too_large": "too_large", "html_page_not_a_file": "not_a_file"}.get(
                 str(exc), "download_failed")
+            self.refused_in_a_row = 0
             entry.update(status=status, error=str(exc)[:80])
             self.coverage.append({"parent_record_id": parent_id, **entry})
             return entry
         except Exception as exc:  # noqa: BLE001 -- 附件失败是覆盖缺口，不让父页面失败
-            entry.update(status="download_failed", error=type(exc).__name__)
+            code = _refused_code(exc)
+            self.refused_in_a_row = self.refused_in_a_row + 1 if code else 0
+            entry.update(status="download_failed", error=f"site_refused_{code}" if code else type(exc).__name__)
             self.coverage.append({"parent_record_id": parent_id, **entry})
+            if self.refused_in_a_row >= ATTACHMENT_REFUSED_AFTER:  # 单个被拒可能是死链；连着三次就是对方不让下：停这个入口（M44）
+                raise FabricError("site_refused", f"{self.site} 的附件连续 {ATTACHMENT_REFUSED_AFTER} 次被站点拒绝（HTTP {code}）；最近一个 {entry['url']}") from None
             return entry
+        self.refused_in_a_row = 0
         entry.update(sha256=sha, size=size)
         # 文件名：页面上的文字；没有就用网址末段。带 key 的链接网址里没有文件名，用站点在响应头里给的名字
         name = entry["text"] or (key and info.get("file_name")) or key or Path(urlparse(url).path).name
