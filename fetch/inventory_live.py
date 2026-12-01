@@ -100,7 +100,7 @@ def plan_of(entry: str | None, group: list, sole: bool) -> str | None:
 
 def one_source(engine, source_id: str, group: list, seq: int, deadline: float) -> dict:
     """一个来源这一轮的轻数：每一项各自超时、各自沿用上一次。"""
-    sole = len(group) == 1 or source_id in reconcile.sole_sources()
+    sole = len(group) == 1 or source_id in reconcile.source_level_sources()
     out: dict = {"added": {}, "added_as_of": None, "newest_at": None, "newest_as_of": None, "collecting_plan": None, "samples": [],
                  "samples_as_of": None}
     if time.monotonic() > deadline:

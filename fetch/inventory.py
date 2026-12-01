@@ -199,7 +199,7 @@ def source_part(engine, source_id: str, group: list, errors: list, year: int) ->
     """一个来源（它的计划是 group = [(watch_id, 入口)]）的 ({watch_id: (最早, 最晚)}, {watch_id: [样例挑出的版本]})。
     查询超时的：日期缺这个来源，样例退到按入库先后；退路也失败的这个入口缺，调用方保留它上一次的样例。"""
     ids = [watch_id for watch_id, _ in group]
-    fields, sole = date_fields(ids), len(group) == 1 or source_id in reconcile.sole_sources()
+    fields, sole = date_fields(ids), len(group) == 1 or source_id in reconcile.source_level_sources()
     found_span: dict = {}
     try:
         by_entry = spans(engine, source_id, rules()["default"], year)
@@ -319,7 +319,7 @@ def snapshot(official: bool = True) -> dict:
     write_snapshot(engine, snap)
     logger.info("inventory snapshot written: {} watches", len(snap["watches"]))
     return {"snapshot_at": snap["snapshot_at"].isoformat(), "watches": len(snap["watches"]),
-            "stored_total": sum(row["stored"] for row in snap["watches"]),
+            "stored_total": reconcile.stored_sum(snap["watches"]),
             "sample_rows": sum(len(v) for v in snap["samples"].values() if v), "errors": snap["errors"]}
 
 

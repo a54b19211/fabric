@@ -173,8 +173,15 @@ def table(official: bool = False) -> tuple[list[dict], dict]:
             tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query,
                                           parse_timestamp(bottom)) if counted else None
             tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
-            rows.append(with_groups(conn, watch, plate, state, build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id))))
+            rows.append(mark_shared(watch, with_groups(conn, watch, plate, state, build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id)))))
     return rows, summary(rows)
+
+
+def mark_shared(watch, row: dict) -> dict:
+    """专题合计来源的计划行标上 stored_basis：这一行的 stored 是整个来源的合计，各专题有重叠。"""
+    if watch.request.source_id in reconcile.SHARED_TOPIC_SOURCES:
+        row["stored_basis"] = reconcile.SOURCE_TOTAL_NOTE
+    return row
 
 
 def row_of(watch_id: str) -> dict:
@@ -188,4 +195,4 @@ def row_of(watch_id: str) -> dict:
         counted = bottom and (plate or {}).get("total_from") != "pages"
         tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query, parse_timestamp(bottom)) if counted else None
         tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
-        return with_groups(conn, watch, plate, state, build_row(watch_id, plate, state, stored, tally))
+        return mark_shared(watch, with_groups(conn, watch, plate, state, build_row(watch_id, plate, state, stored, tally)))

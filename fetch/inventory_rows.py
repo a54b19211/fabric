@@ -50,7 +50,7 @@ def plan_sources(plans: list[str]) -> dict[str, list[str | None]]:
     unknown = [p for p in plans if p not in watches]
     if unknown or not plans:
         raise FabricError("unknown_plan", "没有这个计划", 422)
-    sole, out = reconcile.sole_sources(), {}
+    sole, out = reconcile.source_level_sources(), {}
     for plan in plans:
         source = watches[plan].request.source_id
         entries = out.setdefault(source, [])

@@ -42,12 +42,12 @@ def run_snapshot(official: bool) -> int:
 
 
 def run_show() -> int:
-    from fetch import inventory
+    from fetch import inventory, reconcile
 
     snap = inventory.read()
     for row in snap["watches"]:
         say(row)
-    say({"snapshot_at": snap["snapshot_at"], "watches": len(snap["watches"]), "stored_total": sum(w["stored"] for w in snap["watches"])})
+    say({"snapshot_at": snap["snapshot_at"], "watches": len(snap["watches"]), "stored_total": reconcile.stored_sum(snap["watches"])})
     return 0
 
 

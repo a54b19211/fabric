@@ -23,6 +23,32 @@ _TIMEOUTS = ("CASE WHEN jsonb_typeof(coverage->'attachment_coverage') = 'array' 
 _NUMBER = "CASE WHEN coverage->>'{}' ~ '^[0-9]+$' THEN (coverage->>'{}')::bigint END"
 
 
+# 多个专题计划共用一个来源、记录又对不上任何一个计划的检索词（记录里存的"入口"是文章网址，不是检索词）的来源：
+# 一篇文章可以被几个专题同时检出，没法按计划拆。对账在来源层面按"不重复的现行版本数"计，每个计划行都显示这个来源合计，
+# 行上标 stored_basis = source_total_overlapping（各专题有重叠，计划行之间不能相加；要加总用 stored_sum）。
+SHARED_TOPIC_SOURCES = frozenset({"europe_pmc"})
+SOURCE_TOTAL_NOTE = "source_total_overlapping"
+
+
+def source_level_sources() -> set[str]:
+    """库里条数、日期、样例按整个来源算的来源：只有一个计划的，加上专题合计的（SHARED_TOPIC_SOURCES）。"""
+    return sole_sources() | set(SHARED_TOPIC_SOURCES)
+
+
+def stored_sum(rows) -> int:
+    """一组对账行（每行有 watch_id、stored）的库里条数合计：专题合计的来源只算一次（各专题行显示的是同一个来源合计）。"""
+    source_of = {watch["id"]: watch["request"]["source_id"] for watch in WATCHES}
+    seen, total = set(), 0
+    for row in rows:
+        source = source_of.get(row["watch_id"])
+        if source in SHARED_TOPIC_SOURCES:
+            if source in seen:
+                continue
+            seen.add(source)
+        total += row["stored"]
+    return total
+
+
 def sole_sources() -> set[str]:
     """计划表里只有一个计划的来源：它的"库里几条"按来源数；有多个计划的来源按入口数。"""
     seen: dict[str, int] = {}
@@ -34,8 +60,9 @@ def sole_sources() -> set[str]:
 
 def stored_counts(conn, watches: list[tuple[str, str, str]]) -> dict[str, int]:
     """watches 是 [(watch_id, source_id, 入口)]；返回 {watch_id: 库里这个入口的现行记录数}，不含附件。
-    入口 = payload.entry，没有就用 payload.source_url；一个来源只有一个计划的按来源数。"""
-    sole = sole_sources()
+    入口 = payload.entry，没有就用 payload.source_url；一个来源只有一个计划的按来源数；专题合计的来源（SHARED_TOPIC_SOURCES）
+    每个计划都是整个来源的不重复现行版本数。"""
+    sole = source_level_sources()
     by_source = dict(conn.execute(text(
         f"SELECT source_id, count(*) FROM fabric_versions WHERE {_CURRENT} AND source_id = ANY(:s) GROUP BY 1"),
         {"s": sorted({source for _, source, _ in watches if source in sole})}).all())
