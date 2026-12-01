@@ -23,8 +23,9 @@ from __future__ import annotations
 import re
 
 # v3（2026-11-16）：加 EU CT 号；同一编号在正文里出现多次只出一条。已洗过的版本用 ops/backfill_identifiers.py 补
-# v5（2026-12）：加公告编号 announcement_no（A 股公告开头的“公告编号：临2024-032”，M50）
-PROCESSOR_VERSION = "datafabric.identifiers.v5"
+# M50（2026-12）加公告编号 announcement_no（公告开头的“公告编号：临2024-032”）时没有升版本：阶段键（stage_key）含这个版本，升了会动等附件的记录；
+# 巨潮是新来源没有旧结果，别的来源开头没有“公告编号：”标签不会抽到。旧结果要补用 ops/backfill_identifiers.py
+PROCESSOR_VERSION = "datafabric.identifiers.v4"
 
 # 编号两侧不能紧挨 ASCII 字母数字：XNCT012345678、NCT012345678（9 位）都不是 NCT
 _L = r"(?<![A-Za-z0-9])"

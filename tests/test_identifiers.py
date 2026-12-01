@@ -44,7 +44,7 @@ def assert_offsets(text):
 
 
 def test_processor_version():
-    assert ids.PROCESSOR_VERSION == "datafabric.identifiers.v5"
+    assert ids.PROCESSOR_VERSION == "datafabric.identifiers.v4"
 
 
 # ---------- NCT ----------
