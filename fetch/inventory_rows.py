@@ -6,7 +6,7 @@
 几个入口共用一个来源的栏目（受理品种、默示许可共用 cde_xxgk）：按序号倒着取一小段（SCAN 行），在这一段里按入口筛，不够一页再取下一段，
 总共最多花 BUDGET_SECONDS 秒；筛不出来的这一页就少几行，有没有更多看 has_more（游标照样往后走，不会卡在一页上）。
 一个栏目跨几个来源（预印本）：每个来源各取一页，按采到的时间合起来取最新的 50 行，游标记每个来源的位置。
-单元格取哪些键由调用方给（paths，只许 facts 里的键路径和三个外层键）；值太长的在这里截到 CELL 个字，点开看全文走 value()。
+单元格取哪些键由调用方给（paths，只许 facts 里的键路径、三个外层键和标题 title；药监公告、协会新闻等栏目的标题存在记录外层）；值太长的在这里截到 CELL 个字，点开看全文走 value()。
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ SCAN = 2000  # 有入口要筛时，每次先看序号倒着数的这么多行
 BUDGET_SECONDS = 1.5
 TIMEOUT = "2s"
 CELL = 300
-PATH = re.compile(r"^(facts(\.[^.\[\]'\"]{1,60}){1,6}|source_url|first_seen_at|source_updated_at)$")
+PATH = re.compile(r"^(facts(\.[^.\[\]'\"]{1,60}){1,6}|title|source_url|first_seen_at|source_updated_at)$")
 OUTER = ("source_url", "first_seen_at", "source_updated_at")
 
 
