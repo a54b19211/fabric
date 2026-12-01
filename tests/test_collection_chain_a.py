@@ -29,7 +29,7 @@ def pubmed_watch():
 
 
 STOP_AT_KNOWN = {
-    "pubmed", "chictr", "nmpa", "cde", "cde_xxgk", "cde_gs", "cde_zdyz", "phirda_industry", "phirda_policy", "phirda_rd",
+    "pubmed", "chictr", "nmpa", "cde", "cde_xxgk", "cde_gs", "cde_zdyz", "cde_hymlj", "phirda_industry", "phirda_policy", "phirda_rd",
     "phirda_healthcare_reform", "fda_press", "fda_drug_safety", "fda_api_drug_label", "fda_api_enforcement",
     "fiercepharma", "roche", "hkex", "nccn",  # 最后两个分组读：一家公司、一份指南一组
     # 2026-11-17 接通：预印本、SEC filing（一家公司一组）、港交所定期报告（一家公司一组）、RSS 新闻稿、EMA 新闻
@@ -451,7 +451,7 @@ def test_the_catalog_watches_are_valid_and_each_names_a_real_list_entry(monkeypa
 
     monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
     found = watches()  # 配置的全部计划，不分档（调度只读 DATAFABRIC_TIERS 里的档：scheduled_watches）
-    assert len(found) == len(catalog.WATCHES) == 59
+    assert len(found) == len(catalog.WATCHES) == 60
     for item in found:
         profile = SITE_PROFILES.get(item.request.source_id)
         if profile is not None:

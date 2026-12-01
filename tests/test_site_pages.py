@@ -53,6 +53,39 @@ def test_cde_zdyz_detail_gives_title_date_info_table_and_the_attachment_link():
         "url": "https://www.cde.org.cn/zdyz/downloadAtt?idCODE=2a6418f49c904572edf65cbf4497b093"}]
 
 
+# ── CDE 化学药品目录集（cde_hymlj）────────────────────────────────────────
+
+def test_cde_hymlj_list_rows_link_to_the_detail_pages_and_the_total_is_on_the_pager():
+    profile = SITE_PROFILES["cde_hymlj"]
+    sample = page("cde_hymlj_list.html")
+    links = sample.css(profile["list_item_selector"])
+    assert len(links) == 4 and len(sample.css(profile["entry_selector"])) == 4
+    assert all(a.attrib["href"].startswith("/hymlj/detailPage/") for a in links)
+    assert len({a.attrib["href"] for a in links}) == 4  # 同名的两个“达格列净片”是两条，网址不同
+    assert "共 18068 条" in sample.css(profile["total_selector"])[0].get_all_text()
+    assert profile["select_page_size"] == "90" and 90 in profile["page_sizes"]
+
+
+def test_cde_hymlj_detail_gives_all_thirteen_fields_and_marks_the_attachment_links():
+    profile = SITE_PROFILES["cde_hymlj"]
+    sample = page("cde_hymlj_detail.html")
+    assert sample.css(profile["detail_wait_selector"])
+    got = profile["detail_extractor"](sample)
+    assert got["title"] == "注射用硫酸多黏菌素B" and got["publish_date"] == "2026-11-18"
+    extra = got["extra"]
+    assert extra["name_cn"] == "注射用硫酸多黏菌素B" and extra["name_en"] == "Polymyxin B Sulfate for Injection"
+    assert extra["ingredients"] == ["硫酸多黏菌素B", "硫酸示例乙"]
+    assert extra["holder"] == extra["manufacturer"] == "江苏迪赛诺制药有限公司"
+    assert extra["approval_no"] == "国药准字H20266628" and extra["approved_on"] == "2026-11-18"
+    assert extra["dosage_form"] == "注射剂" and extra["is_reference"] == "否"
+    assert extra["catalog_class"] == "按化学药品新注册分类批准的仿制药"
+    assert "strength_html" in extra and "<sub>" in extra["strength_html"]
+    assert "brand_cn" not in extra and "brand_en" not in extra  # 留空和“暂无”都不进 extra
+    assert extra["has_instruction"] is True and "has_review_report" not in extra
+    assert "批准文号/注册证号：国药准字H20266628" in got["body_text"] and "商品名：" not in got["body_text"]
+    assert got["attachment_links"] == []  # 不下附件
+
+
 def test_cde_detail_extractor_still_reads_the_older_page_layout():
     """cde / cde_xxgk 用同一个提取函数：正文区 div.new_detail_content 和 div.relatedNews 里的附件照旧。"""
     from fetch.extractors.cde import extract_cde_detail

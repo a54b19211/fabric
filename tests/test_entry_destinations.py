@@ -103,6 +103,15 @@ def test_external_skipped_zdyz_rows_are_entries_too_and_a_site_without_an_entry_
     assert click_driver("cde")._page_entries(PW([]), "a", 0) is None  # 页面上一个条目元素都没有：照老办法
 
 
+def test_hymlj_rows_are_entries_and_the_fill_pass_accepts_the_site():
+    from ops.recollect import fill_supported
+
+    hymlj = click_driver("cde_hymlj")
+    assert hymlj._page_entries(PW([{"m": [], "l": []}]), SITE_PROFILES["cde_hymlj"]["list_item_selector"], 0)[0].reason == "no_link"
+    assert SITE_PROFILES["cde_hymlj"]["entry_selector"] == ".layui-table-body tbody tr"
+    assert fill_supported({"request": {"source_id": "cde_hymlj"}})
+
+
 class Row:
     def __init__(self, hrefs, text=""):
         self.hrefs, self.text = hrefs, text

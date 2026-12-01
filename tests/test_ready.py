@@ -343,11 +343,11 @@ def test_main_tier_must_prints_one_row_per_entry_then_the_summary_and_saves_the_
     monkeypatch.setattr(ready, "check_entry", check)
     code, lines, directory = cmd("--tier", "must")
     must = [item["watch_id"] for item in plates.load()["plates"] if item["tier"] == "must"]
-    assert seen == must and len(must) == 31  # 清单里必采档的每个入口，按清单的先后，一个一个来
+    assert seen == must and len(must) == 32  # 清单里必采档的每个入口，按清单的先后，一个一个来
     assert [line["watch_id"] for line in lines[:-1]] == must
     summary = lines[-1]
     assert list(summary) == ["tier", "entries", "ok", "failed", "ready"]
-    assert summary == {"tier": "must", "entries": 31, "ok": 30, "failed": ["cde-policy"], "ready": False} and code == 1
+    assert summary == {"tier": "must", "entries": 32, "ok": 31, "failed": ["cde-policy"], "ready": False} and code == 1
     (path,) = directory.glob("ready-*.json")
     assert path.name[6:].count("-") == 1 and path.name.endswith(".json")  # ready-YYYYMMDD-HHMM.json
     saved = json.loads(path.read_text(encoding="utf-8"))
@@ -357,14 +357,14 @@ def test_main_tier_must_prints_one_row_per_entry_then_the_summary_and_saves_the_
 def test_main_ready_is_true_only_when_every_entry_passed(monkeypatch, cmd):
     monkeypatch.setattr(ready, "check_entry", lambda watch: {"watch_id": watch["id"], "ok": True})
     code, lines, directory = cmd("--tier", "must")
-    assert code == 0 and lines[-1] == {"tier": "must", "entries": 31, "ok": 31, "failed": [], "ready": True}
+    assert code == 0 and lines[-1] == {"tier": "must", "entries": 32, "ok": 32, "failed": [], "ready": True}
     assert json.loads(next(directory.glob("ready-*.json")).read_text(encoding="utf-8"))["summary"]["ready"] is True
 
 
 def test_main_an_entry_that_cannot_be_read_is_reported_false_and_stays_in_the_list(reads, cmd):
-    reads.queue = [RuntimeError("被拒绝")] * 31
+    reads.queue = [RuntimeError("被拒绝")] * 32
     code, lines, _ = cmd("--tier", "must")
-    assert code == 1 and len(lines) == 32 and lines[-1]["entries"] == 31 and len(lines[-1]["failed"]) == 31
+    assert code == 1 and len(lines) == 33 and lines[-1]["entries"] == 32 and len(lines[-1]["failed"]) == 32
     assert lines[-1]["ready"] is False and all(line["ok"] is False for line in lines[:-1])
 
 

@@ -21,6 +21,63 @@ def guideline_fields(rows: list[tuple[str, str]]) -> dict:
         ("适用范围", "、".join(scope)), ("专业分类", extra["category"]), ("版本状态", extra["status_norm"])) if value]
     return {k: v for k, v in extra.items() if v}
 
+
+# 化学药品目录集（/hymlj/detailPage/…）：页面脚本把一条数据填进 table.drug-lists 的 td#<id>；页面 id → extra 的键
+_DRUG_CATALOG_IDS = {
+    "ypmc": "name_cn", "ypmcen": "name_en", "hxcf": "ingredient", "spm": "brand_cn", "spmen": "brand_en", "jx": "dosage_form",
+    "gg": "strength", "cbzj": "is_reference", "pzwh": "approval_no", "scpzrq": "approved_on", "ssxkzcyr": "holder",
+    "sccs": "manufacturer", "sllb": "catalog_class"}
+_DRUG_CATALOG_LABELS = {
+    "ypmc": "药品名称", "ypmcen": "药品名称（英文）", "hxcf": "活性成分", "spm": "商品名", "spmen": "商品名（英文）", "jx": "剂型",
+    "gg": "规格", "cbzj": "参比制剂", "pzwh": "批准文号/注册证号", "scpzrq": "批准日期", "ssxkzcyr": "上市许可持有人",
+    "sccs": "生产厂商", "sllb": "收录类别"}
+_NO_VALUE = {"", "暂无"}  # 页面脚本：接口没给这一项写“暂无”，没有这个键的留空
+
+
+def _cell_text(page, page_id: str) -> str:
+    els = page.css(f"table.drug-lists td#{page_id}")
+    return els[0].get_all_text(separator="", strip=True) if els else ""
+
+
+def drug_catalog_fields(page) -> dict:
+    """目录集详情页的字段表 → extra。空值（留空或“暂无”）不进 extra（键缺失就是没有）；
+    活性成分原文照存（ingredient）并按中文分号拆成列表（ingredients）；规格带上下角标时另存页面 HTML（strength_html）；
+    页面上有说明书、审评报告的下载链接（td#smsContent / td#spbgContent 里有 a）记 has_instruction / has_review_report，不下载。"""
+    extra = {}
+    for page_id, key in _DRUG_CATALOG_IDS.items():
+        value = _cell_text(page, page_id)
+        if value in _NO_VALUE:
+            continue
+        extra[key] = value
+        if page_id == "gg" and page.css("table.drug-lists td#gg sub, table.drug-lists td#gg sup"):
+            extra["strength_html"] = page.css("table.drug-lists td#gg")[0].html_content
+    if extra.get("ingredient"):
+        extra["ingredients"] = [part.strip() for part in re.split(r"[；;]", extra["ingredient"]) if part.strip()]
+    for page_id, key in (("smsContent", "has_instruction"), ("spbgContent", "has_review_report")):
+        if page.css(f"td#{page_id} a"):
+            extra[key] = True
+    return extra
+
+
+def drug_catalog_text(page) -> str:
+    """字段表逐行写成“标签：值”，供全文检索；没有值的行不写。"""
+    rows = ((label, _cell_text(page, page_id)) for page_id, label in _DRUG_CATALOG_LABELS.items())
+    return "\n".join(f"{label}：{value}" for label, value in rows if value not in _NO_VALUE)
+
+
+def _table_page(page, result) -> None:
+    """没有正文区的页面：目录集详情页（table.drug-lists）或指导原则的信息表（table.layui-table）。"""
+    if page.css("table.drug-lists"):
+        result["body_text"] = drug_catalog_text(page)
+        result["extra"] = drug_catalog_fields(page)
+        return
+    info_table = page.css("table.layui-table")
+    if info_table:
+        rows = info_table[0].css("tr:not(.adviceInput)")
+        result["body_text"] = "\n".join(row.get_all_text(separator=" ", strip=True) for row in rows)
+        cells = [[c.get_all_text(separator=" ", strip=True) for c in row.css("td, th")] for row in rows]
+        result["extra"] = guideline_fields([(c[0], c[1]) for c in cells if len(c) >= 2])
+
 # 文件下载链接：/main/att/download/<id>、/zdyz/downloadAtt?idCODE=…，或者网址直接以文件后缀结尾
 _FILE_LINK = re.compile(r"/att/download/|downloadAtt|\.(?:pdf|docx?|xlsx?|zip|rar|wps)(?:\?|$)", re.I)
 
@@ -56,12 +113,7 @@ def extract_cde_detail(page) -> dict:
     if body_el:
         result["body_text"] = block_text(body_el.html_content)  # 按段落分行，行内的加粗、链接不断句
     else:
-        info_table = page.css("table.layui-table")
-        if info_table:
-            rows = info_table[0].css("tr:not(.adviceInput)")
-            result["body_text"] = "\n".join(row.get_all_text(separator=" ", strip=True) for row in rows)
-            cells = [[c.get_all_text(separator=" ", strip=True) for c in row.css("td, th")] for row in rows]
-            result["extra"] = guideline_fields([(c[0], c[1]) for c in cells if len(c) >= 2])
+        _table_page(page, result)
 
     # 以前这里在正文里找“申请人”“企业名称”后面的几个字当 drug_name / manufacturer，抽出来的多是半句话
     # （“(以下简称申请人)可以在提交……”），不再抽：extra 为空
