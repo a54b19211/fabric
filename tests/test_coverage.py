@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.routers import fabric as api
-from fetch import catalog, coverage, plates, reconcile, source_refresh
+from fetch import catalog, coverage, deadlinks, plates, reconcile, source_refresh
 from fetch.source_refresh import SourceWatch, _key, _segment_done, scheduled_watches
 from ops import coverage as coverage_cli
 from ops import recollect
@@ -239,7 +239,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     rows, total = coverage.table()
     assert [r["watch_id"] for r in rows] == [w["id"] for w in catalog.WATCHES]
     assert list(rows[0]) == ["watch_id", "tier", "state", "site_total", "stored", "dup_rows", "skipped", "unread", "gap",
-                             "reread_rows", "attachment_timeouts", "pager_overlaps", "bottom_reached_at", "last_success_at", "verdict"]
+                             "reread_rows", "attachment_timeouts", "pager_overlaps", "dead_links", "bottom_reached_at", "last_success_at", "verdict"]
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
@@ -408,3 +408,28 @@ def test_coverage_extra_an_overlap_with_the_count_one_short_is_short_even_inside
     assert balanced["verdict"] == "ok"  # 等式成立的，跨页再出现再多也照常判
     dead_link = coverage.build_row("cde-policy", plate, state, 110, {"skipped": 6, "unread": 1, "pager_overlaps": 3})
     assert dead_link["verdict"] == "ok"  # 存了的加跳过的加读不到的等于站上总数：读不到的算着落，照常判
+
+
+# ——已核实的死链：对账时从没读到挪到跳过——
+
+
+def test_with_dead_links_counts_what_the_cycle_still_lists_as_unread(monkeypatch):
+    watch = next(w for w in source_refresh.catalog_watches() if w.id == "cde-work")
+    asked = []
+    monkeypatch.setattr(reconcile, "cycle_dead", lambda conn, source, query, until, dead: asked.append(dead) or 4)
+    tally = {"dup_rows": 0, "skipped": 4, "unread": 7}
+    assert row(plate={"tolerance": 5}, state={"source_total": 3808}, stored=3797, tally=tally)["verdict"] == "short"  # gap 7
+    moved = coverage.with_dead_links(None, watch, NOW, tally)
+    assert (moved["skipped"], moved["unread"], moved["dead_links"]) == (8, 3, 4) and len(asked[0]) == 4
+    one = row(plate={"tolerance": 5}, state={"source_total": 3808}, stored=3797, tally=moved)
+    assert (one["gap"], one["skipped"], one["unread"], one["dead_links"], one["verdict"]) == (3, 8, 3, 4, "ok")
+    monkeypatch.setattr(reconcile, "cycle_dead", lambda *a: 0)  # read since: no longer in unread_items, nothing moves
+    assert coverage.with_dead_links(None, watch, NOW, tally) == {**tally, "dead_links": 0}
+    other = next(w for w in source_refresh.catalog_watches() if w.id == "cde-zdyz")
+    assert coverage.with_dead_links(None, other, NOW, tally) is tally and coverage.with_dead_links(None, watch, NOW, None) is None
+
+
+def test_the_dead_links_file_is_well_formed():
+    items = deadlinks.load()["items"]
+    assert len({i["url"] for i in items}) == len(items) and {i["watch_id"] for i in items} <= set(plates.by_watch())
+    assert deadlinks.count("cde-work") == 4 and deadlinks.count("cde-zdyz") == 0

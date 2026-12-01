@@ -20,7 +20,7 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from fetch import coverage, plates, reconcile, source_refresh
+from fetch import coverage, deadlinks, plates, reconcile, source_refresh
 from store import records
 
 RULES_PATH = Path(__file__).with_name("inventory_rules.json")
@@ -323,6 +323,12 @@ def snapshot(official: bool = True) -> dict:
             "sample_rows": sum(len(v) for v in snap["samples"].values() if v), "errors": snap["errors"]}
 
 
+def with_dead_note(row: dict) -> dict:
+    """每个入口加 dead_links（已核实的死链清单里它有几条）；采齐（verdict 是 ok）又有死链的，note 是家底页直接显示的那句。"""
+    dead = deadlinks.count(row["watch_id"])
+    return {**row, "dead_links": dead, **({"note": f"采齐，另有 {dead} 篇站上死链"} if dead and row["verdict"] == "ok" else {})}
+
+
 def read() -> dict:
     """GET /api/fabric/collection/inventory：快照原样读出，只读两张小表。{"snapshot_at": 最近一次或 None, "watches": [...], "samples": [...]}。"""
     engine = records.fabric_engine()
@@ -330,7 +336,7 @@ def read() -> dict:
     samples = _run(engine, "SELECT * FROM fabric_inventory_sample ORDER BY watch_id, rank", {})
     keep = [c for c in WATCH_COLUMNS if c not in ("source_id",)]
     return {"snapshot_at": _iso(max((w["snapshot_at"] for w in watches), default=None)),
-            "watches": [{c: _iso(w[c]) for c in keep} for w in watches],
+            "watches": [with_dead_note({c: _iso(w[c]) for c in keep}) for w in watches],
             "samples": [{**{k: v for k, v in s.items()}, "version_id": s["version_id"].strip()} for s in samples]}
 
 

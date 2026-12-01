@@ -48,6 +48,20 @@ def stored_counts(conn, watches: list[tuple[str, str, str]]) -> dict[str, int]:
             for watch_id, source, entry in watches}
 
 
+def cycle_dead(conn, source_id: str, query: str, until, dead: set[str]) -> int:
+    """这个周期各段的 unread_items 里网址在 dead（已核实的死链清单，fetch/deadlinks.py）里的出现次数；周期的划法同 cycle_tally。
+    读到了的网址不在 unread_items 里，不会被数进来。"""
+    args = {"s": source_id, "q": query, "u": until}
+    first = conn.execute(text(f"SELECT max(created_at) FROM fabric_runs WHERE {_SEGMENT} AND created_at <= :u "
+                              "AND request_payload->>'continuation' IS NULL"), args).scalar()
+    if first is None:
+        return 0
+    return int(conn.execute(text(
+        "SELECT count(*) FROM fabric_runs CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(coverage->'unread_items') = 'array' "
+        "THEN coverage->'unread_items' ELSE '[]'::jsonb END) e "
+        f"WHERE {_SEGMENT} AND created_at BETWEEN :f AND :u AND e->>'url' = ANY(:d)"), {**args, "f": first, "d": sorted(dead)}).scalar())
+
+
 def cycle_tally(conn, source_id: str, query: str, until) -> dict | None:
     """最近一个读到底的周期（读到底的那一段在 until 之前开始）里各段回执之和：
     {"segments", "rows_listed", "skipped", "unread", "dup_rows", "reread_rows", "attachment_timeouts", "pager_overlaps"}（后三个只看不算，M39-R11）；rows_listed 在这个周期的各段回执里一个都没有是 None

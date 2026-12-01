@@ -222,3 +222,18 @@ def test_live_too_many_new_rows_are_not_split_by_entry(live_world, monkeypatch):
     monkeypatch.setattr(live, "CAP", 4)  # 新行数到了上限：不拆入口，这一轮这些计划是 None（沿用上一次）
     got = live.live(force=True)
     assert set(got["sources"]["cde_xxgk"]["added"].values()) == {None}
+
+
+def test_read_gives_the_dead_link_note_only_for_a_complete_entry_that_has_dead_links(monkeypatch):
+    base = {"scheduled": True, "plates_version": "v", "state": "idle", "stored": 1, "site_total": 1, "gap": 0, "earliest_date": None,
+            "latest_date": None, "last_success_at": None, "bottom_reached_at": None, "record_keys": [], "source_seq": 1,
+            "snapshot_at": NOW, "tier": "must"}
+    rows = [{**base, "watch_id": "cde-work", "source_id": "cde", "verdict": "ok"},
+            {**base, "watch_id": "cde-policy", "source_id": "cde", "verdict": "ok"}]
+    monkeypatch.setattr(records, "fabric_engine", lambda: object())
+    monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: rows if "fabric_inventory_watch" in sql else [])
+    got = {w["watch_id"]: w for w in inventory.read()["watches"]}
+    assert got["cde-work"]["note"] == "采齐，另有 4 篇站上死链" and got["cde-work"]["dead_links"] == 4
+    assert "note" not in got["cde-policy"] and got["cde-policy"]["dead_links"] == 0
+    rows[0] = {**rows[0], "verdict": "short"}
+    assert "note" not in {w["watch_id"]: w for w in inventory.read()["watches"]}["cde-work"]

@@ -1,0 +1,50 @@
+{
+ "version": 1,
+ "note": "已核实的死链：只管对账记账，不拦读；以后重读读到了，这一条要从清单拿掉。网址在这个入口本周期的没读到里才挪进跳过。",
+ "items": [
+  {
+   "watch_id": "cde-work",
+   "url": "https://www.cde.org.cn/main/news/viewInfoCommon/cd60fee19fde96e5a414546980b0e05d",
+   "title": "",
+   "listed_date": "",
+   "checked": [
+    "2026-11-30 北京时间 23:54 至 2026-12-01 01:44：读取 HTTP 500",
+    "2026-12-01 北京时间 10:02 至 10:04：重读仍 HTTP 500，浏览器打开显示站点自己的错误页“404 非法输入，请输入正确的页面地址！”"
+   ],
+   "site_said": "HTTP 500；浏览器看是站点 404 错误页"
+  },
+  {
+   "watch_id": "cde-work",
+   "url": "https://www.cde.org.cn/main/news/viewInfoCommon/afb8c5992e80609437daf3c2b1a2f51a",
+   "title": "",
+   "listed_date": "",
+   "checked": [
+    "2026-11-30 北京时间 23:54 至 2026-12-01 01:44：读取 HTTP 500",
+    "2026-12-01 北京时间 10:02 至 10:04：重读仍 HTTP 500，浏览器打开显示站点自己的错误页“404 非法输入，请输入正确的页面地址！”"
+   ],
+   "site_said": "HTTP 500；浏览器看是站点 404 错误页"
+  },
+  {
+   "watch_id": "cde-work",
+   "url": "https://www.cde.org.cn/main/news/viewInfoCommon/57a3f2faef1757c2851d71171b6e4ac0",
+   "title": "",
+   "listed_date": "",
+   "checked": [
+    "2026-11-30 北京时间 23:54 至 2026-12-01 01:44：读取 HTTP 500",
+    "2026-12-01 北京时间 10:02 至 10:04：重读仍 HTTP 500，浏览器打开显示站点自己的错误页“404 非法输入，请输入正确的页面地址！”"
+   ],
+   "site_said": "HTTP 500；浏览器看是站点 404 错误页"
+  },
+  {
+   "watch_id": "cde-work",
+   "url": "https://www.cde.org.cn/main/news/viewInfoCommon/256efe401fc8c2c954c409d9ffbed6ea",
+   "title": "",
+   "listed_date": "",
+   "checked": [
+    "2026-11-30 北京时间 23:54 至 2026-12-01 01:44：读取 HTTP 500",
+    "2026-12-01 北京时间 10:02 至 10:04：重读仍 HTTP 500，浏览器打开显示站点自己的错误页“404 非法输入，请输入正确的页面地址！”"
+   ],
+   "site_said": "HTTP 500；浏览器看是站点 404 错误页"
+  }
+ ]
+}

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from loguru import logger
 
-from fetch import plates, reconcile, source_refresh, sources, transport
+from fetch import deadlinks, plates, reconcile, source_refresh, sources, transport
 from store import records
 from store.timestamps import parse_timestamp
 
@@ -48,6 +48,15 @@ def verdict(*, tier, state, stored, site_total, gap, bottom_reached_at, toleranc
     return "short"
 
 
+def with_dead_links(conn, watch, until, tally):
+    """已核实的死链（fetch/deadlinks.py）还在本周期没读到里的，从没读到挪到跳过，并记 dead_links 条数；清单没有这个入口的条目、没有周期回执时原样返回。"""
+    dead = deadlinks.urls(watch.id)
+    if not tally or not dead:
+        return tally
+    moved = reconcile.cycle_dead(conn, watch.request.source_id, watch.request.query, until, dead)
+    return {**tally, "skipped": tally["skipped"] + moved, "unread": tally["unread"] - moved, "dead_links": moved}
+
+
 def build_row(watch_id, plate, state, live_stored, tally, official_total=None) -> dict:
     """一行对账。plate 是清单里这个计划的一项，state 是计划状态（没有是 {}），live_stored 是库里现行条数，
     tally 是最近一个读到底的周期的回执之和（没有是 None），official_total 是官方现数（没带 --official 是 None）。"""
@@ -68,7 +77,7 @@ def build_row(watch_id, plate, state, live_stored, tally, official_total=None) -
     return {
         "watch_id": watch_id, "tier": plate.get("tier"), "state": state.get("state"), "site_total": site_total,
         "stored": stored, "dup_rows": dup_rows, "skipped": skipped, "unread": counts.get("unread"), "gap": gap,
-        **extra, "bottom_reached_at": bottom, "last_success_at": state.get("last_success_at"),
+        **extra, "dead_links": counts.get("dead_links") or 0, "bottom_reached_at": bottom, "last_success_at": state.get("last_success_at"),
         "verdict": verdict(tier=plate.get("tier"), state=state, stored=live_stored, site_total=site_total, gap=gap,
                            bottom_reached_at=bottom, tolerance=plate.get("tolerance"), overlap_unbalanced=unbalanced),
     }
@@ -137,6 +146,7 @@ def table(official: bool = False) -> tuple[list[dict], dict]:
             counted = bottom and (plate or {}).get("total_from") != "pages"  # pages 类取 reconciled，不用现算
             tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query,
                                           parse_timestamp(bottom)) if counted else None
+            tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
             rows.append(build_row(watch.id, plate, state, stored[watch.id], tally, given.get(watch.id)))
     return rows, summary(rows)
 
@@ -151,4 +161,5 @@ def row_of(watch_id: str) -> dict:
         bottom = state.get("bottom_reached_at")
         counted = bottom and (plate or {}).get("total_from") != "pages"
         tally = reconcile.cycle_tally(conn, watch.request.source_id, watch.request.query, parse_timestamp(bottom)) if counted else None
+        tally = with_dead_links(conn, watch, parse_timestamp(bottom), tally) if counted else None
     return build_row(watch_id, plate, state, stored, tally)
