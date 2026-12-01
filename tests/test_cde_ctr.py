@@ -94,6 +94,14 @@ def test_an_old_registration_with_fewer_labels_still_reads_and_the_related_numbe
     assert extra["trial_phase"] == "III期"
 
 
+def test_a_strength_with_a_full_width_colon_is_kept_as_written():
+    html = (FIXTURES / "cde_ctr_detail_two_drugs.html").read_text(encoding="utf-8")
+    assert html.count("规格:3mL:30mg；3mL:60mg") == 1
+    got = cde_ctr.extract_ctr_detail(Selector(html.replace("规格:3mL:30mg；3mL:60mg", "规格:10mL：90mg")))["extra"]
+    assert got["trial_drugs"][0]["strength"] == "10mL：90mg"  # 值里的全角冒号不改成半角
+    assert cde_ctr._kv(["中文通用名：安慰剂", "规格:10mL：90mg"]) == {"中文通用名": "安慰剂", "规格": "10mL：90mg"}
+
+
 def test_the_former_names_are_taken_from_the_drug_name_cell():
     html = (FIXTURES / "cde_ctr_detail_two_drugs.html").read_text(encoding="utf-8")
     assert html.count("曾用名:") == 1

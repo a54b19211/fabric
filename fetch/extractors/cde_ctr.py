@@ -18,6 +18,7 @@ DETAIL_URL = "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlistdetail
 _TOTAL = re.compile(r"共\s*<i>\s*(\d+)\s*</i>\s*条记录")
 _REGISTRY_NO = re.compile(r"CTR\d{8,12}")
 _SPACES = re.compile(r"[\s 　]+")
+_LABEL = re.compile(r"([^:：]*)[:：](.*)", re.S)
 _DETAIL_ID = re.compile(r"[0-9A-Za-z_-]{1,64}")  # 新登记是 32 位十六进制，老登记有 122_p 这样的短编号
 
 
@@ -182,12 +183,13 @@ def _first(pairs, name):
 
 
 def _kv(lines):
-    """“中文通用名:xxx”这样一行一项 → {标签: 值}（第一个冒号分开，规格里还有冒号）。"""
+    """“中文通用名:xxx”这样一行一项 → {标签: 值}。只在第一个冒号（半角或全角）处切开，值原样保留（规格里还有冒号，
+    “10mL：90mg” 的全角冒号不改成半角）。"""
     found = {}
     for line in lines:
-        key, sep, value = re.sub("：", ":", line).partition(":")
-        if sep and key.strip():
-            found.setdefault(key.strip(), value.strip())
+        parts = _LABEL.match(line)
+        if parts and parts.group(1).strip():
+            found.setdefault(parts.group(1).strip(), parts.group(2).strip())
     return found
 
 
