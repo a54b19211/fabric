@@ -153,11 +153,17 @@ def cninfo_entries(active: list[dict]) -> list[dict]:
              "category": r["category"], **({"category_note": CATEGORY_NOTE} if r.get("category_note") else {})} for r in rows]
 
 
+def news_entries(active: list[dict]) -> list[dict]:
+    """每家公司的新闻栏目（M64）：名单行上的 news_page 原样带过来，加上公司名和代码；没写的公司不出现。"""
+    return [{"company": next((a for a in r.get("aliases") or [] if any("一" <= ch <= "鿿" for ch in a)), r["name_cn"]), "name_cn": r["name_cn"], "exchange": r["exchange"], "code": r["code"],
+             **r["news_page"]} for r in sorted(active, key=lambda r: (r["exchange"], r["code"])) if r.get("news_page")]
+
+
 def summary_of(formal: dict, extra: dict, previous: dict | None, rows: list[dict]) -> dict:
     before, now = keys_of(previous), keys_of(formal)
     every = formal["hkex"] + formal["sec"] + formal["cninfo"]
     return {"version": formal["version"], "hkex": len(formal["hkex"]), "sec": len(formal["sec"]), "cninfo": len(formal["cninfo"]),
-            "pending": len(formal["pending_stock_id"]), "pending_stock_id": formal["pending_stock_id"],
+            "news": len(formal["news"]), "pending": len(formal["pending_stock_id"]), "pending_stock_id": formal["pending_stock_id"],
             "extra_hkex": len(extra["hkex"]), "extra_sec": len(extra["sec"]),
             "added": sorted(now - before) if previous else None, "removed": sorted(before - now) if previous else None,
             "by_category": {cat: sum(e["category"] == cat for e in every) for cat in CATEGORIES},
@@ -194,7 +200,7 @@ def build(atlas: dict, builtin_hk: list[dict], builtin_us: list[str], previous: 
     check_not_shrunk(hkex, us, builtin_hk, builtin_us, previous, inactive, allow_drop)
 
     formal = {"version": atlas["version"], "source": "atlas /api/objects/listed-pharma", "hkex": hkex, "sec": sec, "cninfo": cninfo,
-              "pending_stock_id": pending_of(hk)}
+              "news": news_entries(active), "pending_stock_id": pending_of(hk)}
     extra = extra_of(formal)
     report.update(summary_of(formal, extra, previous, rows))
     return formal, extra, report
