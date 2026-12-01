@@ -1097,3 +1097,41 @@ def test_a_withdrawn_record_projects_as_a_tombstone():
     assert projected["facts"]["withdraw_reason"] == "not_in_column"
     assert projected["clean_text"] == "" and projected["facts"]["attachment_record_ids"] == []
     assert "html" not in raw and projected["title"] == "AI制药公司也焦虑"
+
+
+def test_nmpa_policy_interpretation_takes_the_drug_picture_and_video_sub_columns(fake_web, monkeypatch):
+    """政策解读入口（12-01 产品定）：药品类的图解、视频解读子栏算本栏；器械、化妆品类的子栏、别站链接照旧跳过。
+    读到的图解页、视频页没有正文也存（内容在图片、视频里，没做识别），页面地址、图片或视频地址照记。"""
+    base = "https://www.nmpa.gov.cn/xxgk/zhcjd/"
+    text = base + "zhcjdyp/20261101100000111.html"
+    picture = base + "tjzhc/tjzhcyp/20261102100000222.html"
+    video = base + "shpjd/shpjdyp/20261103100000333.html"
+    device_pic = base + "tjzhc/tjzhcqx/20261102100000444.html"
+    cosmetic_video = base + "shpjd/shpjdhzp/20261103100000555.html"
+    urls = [text, picture, video, device_pic, cosmetic_video, "https://www.cde.org.cn/main/news/viewInfoCommon/abc"]
+
+    class Driver:
+        def iter_detail_urls(self):
+            yield from urls
+
+    def route_webpage(page_data, site_key=None):
+        url = page_data["url"]
+        media = {"images": ["https://www.nmpa.gov.cn/directory/web/nmpa/images/tj1.png"]} if url == picture else \
+            {"videos": ["https://www.nmpa.gov.cn/directory/web/nmpa/video/v1.mp4"]} if url == video else None
+        return {"uuid": page_data["uuid"], "title": "解读", "publish_date": "2026-11-02",
+                "markdown": "" if media else "正文。", "parse_method": "css_extract", "attachment_links": [],
+                "extra": ({"media": media, "content_in_media": "image" if url == picture else "video"} if media else {}),
+                "source_url": url, "source_site": site_key}
+
+    monkeypatch.setattr(site_crawler, "route_webpage", route_webpage)
+    monkeypatch.setattr(site_crawler, "make_driver", lambda site, profile, url: Driver())
+    got = read_public(FetchRequest(source_id="nmpa", query="https://www.nmpa.gov.cn/yaopin/ypzhcjd/index.html",
+                                   max_records=100))
+    assert pages_of(got) == [text, picture, video]
+    assert [(s["url"], s["reason"]) for s in got["skipped_items"]] == [
+        (device_pic, "outside_column"), (cosmetic_video, "outside_column"),
+        ("https://www.cde.org.cn/main/news/viewInfoCommon/abc", "off_site_link")]
+    opened = [u for u, _ in fake_web["fetch"]]
+    assert device_pic not in opened and cosmetic_video not in opened
+    by_url = {r.source_record_id: json.loads(r.raw_content) for r in got["records"]}
+    assert by_url[picture]["role"] == "web_capture" and by_url[video]["role"] == "web_capture"
