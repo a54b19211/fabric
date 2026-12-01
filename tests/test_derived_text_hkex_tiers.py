@@ -13,7 +13,15 @@ CATS = {
     "公告及通告 - [須予披露的交易]": 1,
     "公告及通告 - [股息或分派 / 內幕消息]": 1,  # 联名标签
     "公告及通告 - [其他-業務發展最新情況]": 1,
-    "公告及通告 - [海外監管公告-其他]": None,
+    "公告及通告 - [海外監管公告-其他]": 2,
+    "公告及通告 - [末期業績]": 2,
+    "公告及通告 - [中期業績]": 2,
+    "公告及通告 - [主要交易]": 2,
+    "公告及通告 - [關連交易]": 2,
+    "公告及通告 - [持續關連交易]": 2,
+    "公告及通告 - [季度業績]": None,
+    "公告及通告 - [非常重大的收購事項]": None,
+    "公告及通告 - [內幕消息 / 末期業績]": 1,  # 同时命中两档，取靠前的
     "公告及通告 - [股份計劃]": None,
     "通函 - [主要交易]": None,
     "翌日披露報表 - [股份購回]": None,
@@ -45,7 +53,8 @@ def test_claim_order_others_then_annual_then_other_tiers(monkeypatch):
     monkeypatch.setattr(dt, "_claim_plain", lambda c, s, r, seen: calls.append(("plain", tuple(s))))
     monkeypatch.setattr(dt, "_claim_hkex", lambda c, s, r, seen, tier: calls.append(("hk", tuple(s), tier)))
     assert dt._claim(None, ["nmpa", "hkex", "hkex_reports"], 3600, []) is None
-    assert calls == [("plain", ("nmpa",)), ("hk", ("hkex", "hkex_reports"), 0), ("hk", ("hkex", "hkex_reports"), 1)]
+    assert calls == [("plain", ("nmpa",)), ("hk", ("hkex", "hkex_reports"), 0), ("hk", ("hkex", "hkex_reports"), 1),
+                     ("hk", ("hkex", "hkex_reports"), 2)]
 
 
 def test_other_source_row_wins_and_hkex_only_source_skips_plain(monkeypatch):
