@@ -6,11 +6,19 @@ filing 清单（新的在前）；Archives 里取 filing 的主文件（HTML）�
 
 SEC 的要求：请求头 User-Agent 要写明是谁（项目名 + 邮箱，DATAFABRIC_SEC_USER_AGENT 可改），每秒不超过 10 个请求
 （来源目录里 sec.gov 的间隔是 1 秒）。单条原件上限 1 MiB：转成文字后还超过的（大公司的年报）记为读不到，不截断。
+
+续读：续读位置只记到第几家公司和这家里第几份，公共读法从这一家的第一份起重放，前面读过的几份要丢掉。一份 filing 要请求主文件、
+附件目录、各个 EX-99，每个请求间隔 1 秒，一份约 3 秒；回填时一家公司有几十份（8-K、6-K），重放用完一段的时限（120 秒），
+一份新的都没存，位置原地不动（no_progress，2026-12-01 sec-8k 读 2 段存了 44 条后卡住，请求全是 200）。所以读下来的 filing
+（和“超过 1 MiB 读不到”的结论）按 cache_seconds 存在临时目录里，同一个周期各段重放读缓存，不再请求。
 """
 import json
 import os
 import re
+import tempfile
+import time
 import warnings
+from pathlib import Path
 
 from bs4 import BeautifulSoup, Comment, XMLParsedAsHTMLWarning
 
@@ -84,6 +92,54 @@ def _blocks(node, lines):
         else:
             inline.append(child.get_text(" "))
     flush()
+
+
+def _cache_file(api, row):
+    if not api.get("cache_seconds"):
+        return None
+    folder = Path(api.get("cache_dir") or Path(tempfile.gettempdir()) / "fabric-sec-filings")
+    return folder / f"{api['site']}-{'ex' if api.get('exhibits') else 'main'}-{row['accessionNumber']}.json"
+
+
+def _cached(path, seconds):
+    """缓存里这份 filing 的结论 {"record": 记录} 或 {"unreadable": (网址, 原因)}；没有、过期、坏了都是 None。"""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if time.time() - data["fetched"] <= seconds and (isinstance(data.get("record"), dict) or isinstance(data.get("unreadable"), list)):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _keep(path, verdict):
+    """存缓存（先写临时文件再改名，读的人不会看到半份）；存不下不影响读取。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        temp.write_text(json.dumps({"fetched": time.time(), **verdict}, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, path)
+    except OSError:
+        pass
+
+
+def _filing_cached(api, company, cik, row, ticker=""):
+    """_filing 加一层缓存：api 里配了 cache_seconds，同一周期各段重放到这一份时读缓存。只缓存读成的和“超过 1 MiB”这两种
+    确定的结论；网络之类取不到的不缓存（下一段再试）。"""
+    path = _cache_file(api, row)
+    if path and (kept := _cached(path, api["cache_seconds"])) is not None:
+        if "record" in kept:
+            return kept["record"]
+        raise ItemUnreadable(kept["unreadable"][0], kept["unreadable"][1], group=ticker or None)
+    try:
+        found = _filing(api, company, cik, row, ticker)
+    except ItemUnreadable as unread:
+        if path and "1 MiB" in unread.reason:
+            _keep(path, {"unreadable": [unread.url, unread.reason]})
+        raise
+    if path:
+        _keep(path, {"record": found})
+    return found
 
 
 def _filing(api, company, cik, row, ticker=""):
@@ -200,7 +256,7 @@ def iter_sec_filings(api, start=0):
         yield GroupInfo(number, ticker, name, len(wanted), 0, {"cik": str(cik)})
         for row in wanted[:api.get("per_company") if api.get("daily") else None]:
             try:
-                yield _filing(api, name, cik, row, ticker)
+                yield _filing_cached(api, name, cik, row, ticker)
             except ItemUnreadable as unread:
                 yield unread
 

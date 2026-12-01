@@ -48,7 +48,7 @@ def sec(monkeypatch):
 
 
 def _api(**more):
-    return {**sec_8k.CONFIG["api"], "tickers": ["AAA"], **more}
+    return {**sec_8k.CONFIG["api"], "tickers": ["AAA"], "cache_seconds": 0, **more}  # 不缓存：各条测试互不影响
 
 
 def test_the_8k_source_reads_6k_and_amendments_since_2024_and_not_other_forms():

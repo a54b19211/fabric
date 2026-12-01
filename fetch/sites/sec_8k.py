@@ -9,6 +9,7 @@ CONFIG = {
     "source_type": "api",
     "url_pattern": "sec.gov",
     "by_group": True,
-    "api": {"site": SITE_KEY, "forms": ["8-K", "6-K"], "since": "2024-01-01", "exhibits": True, "per_company": 5},
+    "api": {"site": SITE_KEY, "forms": ["8-K", "6-K"], "since": "2024-01-01", "exhibits": True, "per_company": 5,
+            "cache_seconds": 4 * 3600},
     "api_fetcher": iter_sec_filings,
 }
