@@ -24,6 +24,19 @@ from fetch.catalog import ATTACHMENT_SOURCES  # noqa: E402  有附件版本的�
 from store.record_models import FabricError
 
 MAX_ATTEMPTS = 3
+_SURROGATES = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
+
+
+def _scrub(value):
+    """解析结果里偶尔带孤立代理字符（云端 JSON 里不成对的转义，如 u+d849），既编不成 UTF-8，库也存不下；
+    换成 U+FFFD，免得一个坏字符拖垮整个附件、更不拖垮整个服务。字符串、列表、字典递归处理。"""
+    if isinstance(value, str):
+        return _SURROGATES.sub(chr(0xFFFD), value)
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    if isinstance(value, dict):
+        return {_scrub(k): _scrub(v) for k, v in value.items()}
+    return value
 
 
 def _claim(conn, sources, retry_after_seconds, seen):
@@ -86,6 +99,7 @@ def _write(conn, row, result):
         text("SELECT COALESCE(max(attempt),0)+1 FROM derived_clean_text WHERE version_id=:v AND processor_version=:pv"),
         {"v": row["version_id"], "pv": attachment_parse.PROCESSOR_VERSION},
     ).scalar_one()
+    result = _scrub(result)
     body = result["text"]
     conn.execute(
         text("""
@@ -116,6 +130,13 @@ def _write(conn, row, result):
     )
 
 
+def _failed(exc):
+    """处理一个附件时抛了异常：记成 failed，原因只写异常类型，不带正文。"""
+    tag = "processing_error:" + type(exc).__name__
+    return {"status": "failed", "text": "", "parse_method": None, "error": tag, "file_ext": None,
+            "attempts": [tag], "segments": [], "locator_kind": None}
+
+
 def process(*, batch=20, sources=ATTACHMENT_SOURCES, retry_after_seconds=3600, time_budget_seconds=1800):
     """解析最多 batch 个待处理附件（或到时间为止）；返回本批各状态计数。解析期间那一行一直锁着（见模块说明）。"""
     from store.records import fabric_engine
@@ -130,11 +151,19 @@ def process(*, batch=20, sources=ATTACHMENT_SOURCES, retry_after_seconds=3600, t
             if row is None:
                 break
             seen.append(row["version_id"])
-            result = _parse(conn, row["facts"] or {})
-            if result["status"] == "deferred":  # 云端额度/限频：不写结果、不占尝试次数；暂停期内别的文件也做不了
-                counts["deferred"] = counts.get("deferred", 0) + 1
-                break
-            _write(conn, row, result)
+            try:
+                result = _parse(conn, row["facts"] or {})
+                if result["status"] == "deferred":  # 云端额度/限频：不写结果、不占尝试次数；暂停期内别的文件也做不了
+                    counts["deferred"] = counts.get("deferred", 0) + 1
+                    break
+                with conn.begin_nested():  # 写失败只回滚这一次写，事务还能用来记失败
+                    _write(conn, row, result)
+            except Exception as exc:  # 一个坏附件只跳过它自己：记成 failed（占一次尝试，满 MAX_ATTEMPTS 次不再领），服务不退出
+                result = _failed(exc)
+                print(json.dumps({"attachment_skipped": row["version_id"], "reason": result["error"]}, ensure_ascii=False),
+                      flush=True)
+                with conn.begin_nested():
+                    _write(conn, row, result)
         counts[result["status"]] += 1
     return counts
 
