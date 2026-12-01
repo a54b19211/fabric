@@ -62,6 +62,11 @@ class Site:
         return httpx.Response(200, content=json.dumps(table).encode(), request=httpx.Request("GET", url))
 
 
+@pytest.fixture(autouse=True)
+def _own_org_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv(cninfo.CACHE_ENV, str(tmp_path / "org_ids.json"))
+
+
 def _api(companies=COMPANIES, **extra):
     return {**SITE_PROFILES["cninfo"]["api"], "companies": companies, **extra}
 
@@ -311,3 +316,15 @@ def test_the_coverage_row_of_cninfo_is_left_alone_when_there_is_no_listed_file(m
     watch = next(w for w in __import__("fetch.source_refresh", fromlist=["x"]).catalog_watches() if w.id == "cninfo")
     row = {"watch_id": "cninfo", "stored": 0, "verdict": "not_read"}
     assert coverage.with_groups(None, watch, {"total_from": "site"}, {}, row) is row
+
+
+def test_the_stock_list_is_read_once_and_then_the_org_ids_come_from_the_cache(monkeypatch):
+    """回填一段一段读：缺机构编号的公司，第一段读股票清单并存下来，后面的段不再发这个请求。"""
+    site = Site(monkeypatch)
+    names = [{"code": "600276", "name_cn": "恒瑞医药", "exchange": "SSE", "cninfo_org_id": None}]
+    _read(_api(names))
+    _read(_api(names))
+    assert len(site.gets) == 1 and site.posts[0]["stock"] == site.posts[-1]["stock"] == "600276,gssh0600276"
+    names.append({"code": "999999", "name_cn": "不存在", "exchange": "SSE", "cninfo_org_id": None})  # 缓存里没有的代码：再读一次清单
+    _read(_api(names))
+    assert len(site.gets) == 2

@@ -69,6 +69,8 @@ NO_TOTAL_PAGES = (15, 8, 4, 2)  # 没有总数的列表：依次试这几页，�
 MAX_REQUESTS = 40  # 每个入口三连合计请求数上限
 DEEP_LIST_REQUESTS = 5  # 深：走到续读位置的列表请求数上限（选年度点查询也照实算，不扣）
 LEG_REQUESTS = 2  # 连读 3 段：每段请求数上限
+# 分组读取的续读要先把这一页列表再取一遍才能接上：每段 1 个列表页 + 最多 2 个附件，所以巨潮每段上限放到 3（机构编号走缓存，不占请求）
+LEG_REQUESTS_BY_SOURCE = {"cninfo": 3}
 BLOCKED = ("412", "403")  # 出现任一次，这个入口记失败
 TABLE_PAGE_ROWS = 50  # 表格类来源（fetch/json_list.py）页面控件固定每页 50 行
 
@@ -308,8 +310,9 @@ def deep_legs(tally: Tally, source: str, query: str, head: dict) -> str | None:
         error, cover = leg_error(result), cover_of(result)
         if error:
             return f"deep_failed: leg {leg}: {error}"
-        if cover.get("requests", 0) > LEG_REQUESTS:
-            return f"deep_leg_requests_over: leg {leg}: {cover.get('requests')} > {LEG_REQUESTS}"
+        limit = LEG_REQUESTS_BY_SOURCE.get(source, LEG_REQUESTS)
+        if cover.get("requests", 0) > limit:
+            return f"deep_leg_requests_over: leg {leg}: {cover.get('requests')} > {limit}"
         adopted += cover.get("adopted_count", 0)
         after = cover.get("next_continuation")
         if tally.problem():  # 被拒绝、请求数超了：不再往下读，原因由调用方记

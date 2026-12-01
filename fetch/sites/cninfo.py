@@ -16,9 +16,13 @@ PDF 作附件。回填翻到底；日常（api["daily"]）每家只读最新一�
 from __future__ import annotations
 
 import html
+import json
 import math
+import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import httpx
 from loguru import logger
@@ -74,21 +78,59 @@ def _parse_row(row: dict, company: dict, api: dict) -> dict:
     }
 
 
-def _org_ids(api: dict, companies: list[dict]) -> dict[str, str]:
-    """每家公司的机构编号：名单里有的用名单的；有缺的发 1 个请求读巨潮股票清单补（不写回名单）。没有缺的不发请求。"""
-    ids = {str(c["code"]): c["cninfo_org_id"] for c in companies if c.get("cninfo_org_id")}
-    if len(ids) == len(companies):
-        return ids
+CACHE_ENV = "DATAFABRIC_CNINFO_ORG_CACHE"  # 机构编号缓存文件的路径（测试用）；不给就放在原件目录 RAW_DIR/cninfo 下
+CACHE_DAYS = 7
+
+
+def _cache_path() -> Path:
+    given = (os.environ.get(CACHE_ENV) or "").strip()
+    if given:
+        return Path(given)
+    from settings import APP
+
+    return Path(APP.RAW_DIR) / "cninfo" / "org_ids.json"
+
+
+def _cached_table() -> dict[str, str]:
+    """上一次读股票清单存下的 {代码: 机构编号}；没有、过了 7 天、读不了都是空。回填一段一段读，每段都重读 600 KB 的清单是浪费
+    （一晚上几百段），ready 的每段请求数上限也容不下这一个。"""
     try:
-        response = transport.get(api["stock_list_url"], headers=HEADERS, timeout=httpx.Timeout(30, connect=5), cap=8 * 1024 * 1024, tries=1)
-        _check(response, "股票清单")
-        table = {str(item["code"]): item["orgId"] for item in response.json()["stockList"] if item.get("orgId")}
-    except FabricError:
-        raise
-    except Exception as exc:  # noqa: BLE001 -- 读不到清单：缺编号的公司都记读不到，已有编号的照读
-        logger.warning(f"[CNINFO] 股票清单读取失败：{type(exc).__name__} {exc}")
+        data = json.loads(_cache_path().read_text(encoding="utf-8"))
+        if time.time() - float(data["fetched"]) < CACHE_DAYS * 86400:
+            return {str(k): str(v) for k, v in data["ids"].items()}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return {}
+
+
+def _save_table(table: dict[str, str]) -> None:
+    try:
+        path = _cache_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"fetched": time.time(), "ids": table}, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:  # 存不下不影响这一次读取
+        logger.warning(f"[CNINFO] 机构编号缓存写不下：{exc}")
+
+
+def _org_ids(api: dict, companies: list[dict]) -> dict[str, str]:
+    """每家公司的机构编号：名单里有的用名单的；缺的先看缓存，缓存里也没有才发 1 个请求读巨潮股票清单补（不写回名单）。"""
+    ids = {str(c["code"]): c["cninfo_org_id"] for c in companies if c.get("cninfo_org_id")}
+    missing = [str(c["code"]) for c in companies if str(c["code"]) not in ids]
+    if not missing:
         return ids
-    return {**{code: table[code] for code in (str(c["code"]) for c in companies) if code in table}, **ids}
+    table = _cached_table()
+    if any(code not in table for code in missing):
+        try:
+            response = transport.get(api["stock_list_url"], headers=HEADERS, timeout=httpx.Timeout(30, connect=5), cap=8 * 1024 * 1024, tries=1)
+            _check(response, "股票清单")
+            table = {str(item["code"]): item["orgId"] for item in response.json()["stockList"] if item.get("orgId")}
+            _save_table(table)
+        except FabricError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- 读不到清单：缺编号的公司都记读不到，已有编号的照读
+            logger.warning(f"[CNINFO] 股票清单读取失败：{type(exc).__name__} {exc}")
+            return ids
+    return {**{code: table[code] for code in missing if code in table}, **ids}
 
 
 def _page(api: dict, company: dict, org_id: str, number: int, last_day: str) -> dict:
