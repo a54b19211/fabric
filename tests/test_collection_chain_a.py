@@ -34,6 +34,7 @@ STOP_AT_KNOWN = {
     "fiercepharma", "roche", "hkex", "nccn",  # 最后两个分组读：一家公司、一份指南一组
     # 2026-11-17 接通：预印本、SEC filing（一家公司一组）、港交所定期报告（一家公司一组）、RSS 新闻稿、EMA 新闻
     "biorxiv", "medrxiv", "arxiv", "sec_filings", "sec_8k", "hkex_reports", "rss_press", "ema",
+    "cde_ctr",  # M56：登记平台，列表从新到旧，默认关闭
 }
 
 
@@ -51,14 +52,13 @@ def test_watchable_set_is_the_earlier_five_and_the_newest_first_lists():
 
 def test_blocked_and_declared_sources_are_visible_gaps_not_fetchable():
     gaps = {g["source_id"]: g for g in catalog.gaps()}
-    for source in ("cde_ctr", "cninfo", "patents", "drugs_fda"):
+    for source in ("cninfo", "patents", "drugs_fda"):
         assert source in gaps and source not in catalog.FETCHABLE
-    assert "脚本挑战" in gaps["cde_ctr"]["reason"]
     # 站点插件采集的来源：可按需读取，但不进固定刷新、标为未经本系统实测
     for source in catalog.SITE_SOURCES:
         assert source in catalog.FETCHABLE and source not in gaps and not catalog.spec(source).verified
     with pytest.raises(ValueError):
-        FetchRequest.model_validate({"source_id": "cde_ctr", "query": "x"})
+        FetchRequest.model_validate({"source_id": "cninfo", "query": "x"})
 
 
 def test_every_spec_declares_rate_group():

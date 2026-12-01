@@ -61,6 +61,7 @@ class CollectionSpec:
     backfill: bool = False  # 支持不带时间窗的全量回填（续页标记可靠、按页可续）
     verified: bool = False  # 只有对真实来源跑通过的才写 True；默认 False，忘了写不会被当成实测过
     blocked_reason: str | None = None
+    interval_spread: float = 0.0  # 大于 0：间隔在 min_interval_seconds 到它加这个数之间随机（fetch.rate.wait）
 
     @property
     def fetchable(self) -> bool:
@@ -84,10 +85,10 @@ _SITE_MODES: tuple[ReadMode, ...] = ("ids", "list_pages")
 
 
 def _site(source_id, name, *, evidence, group, coverage, interval=2.0, incremental=_NEWEST_FIRST,
-          backfill=False):
+          backfill=False, spread=0.0):
     """站点插件（site_crawler，站点配置在 fetch/sites/*）的来源：已接通、未经本系统对原站实测（verified=False）。"""
     return CollectionSpec(source_id, name, "active", "site_crawler", evidence, incremental, group, interval,
-                          _SITE_MODES, coverage, backfill=backfill)
+                          _SITE_MODES, coverage, backfill=backfill, interval_spread=spread)
 
 
 def _declared(source_id, name, evidence, group, interval=1.0, blocked_reason=None):
@@ -151,14 +152,15 @@ SPECS: tuple[CollectionSpec, ...] = (
         {"metadata": "文件名、大小、sha256", "fulltext": "加工层附件解析（MinerU / Excel 直读）",
          "attachments": "原件本身（按 sha256 固定版本）"},
     ),
-    _declared("cde_ctr", "CDE 药物临床试验登记与信息公示平台", ("registry_record",),
-              "chinadrugtrials.org.cn", 10.0,
-              blocked_reason="2026-11-04 实测：首页 200，检索列表返回 202 脚本挑战页；普通无头浏览器同样只得到 39 字节"
-              "空页。旧 ETL 没有这个站的采集代码；等官方数据渠道或授权。"),
     # ——站点插件 site_crawler：用 ops/check_sources.py 对原站真抓过多轮，verified 要不要改 True 由主持人定。
     # 详情页附件各成独立版本，正文由加工层 attachment_parse（自部署 MinerU）产出。——
     _site("chictr", "中国临床试验注册中心", evidence=("registry_record",), group="chictr.org.cn",
           coverage={"metadata": "登记详情页", "fulltext": "详情页正文", "attachments": "详情页附件"}),
+    # 登记平台：列表（每页 20 条、从新到旧）按网址翻页，详情页整页原件照存；浏览器读法（直接请求只回脚本检查页）。
+    # 间隔 8 到 15 秒随机（M56 裁定第 6 条，不小于 M42 读药审中心的 2 秒）
+    _site("cde_ctr", "CDE 药物临床试验登记与信息公示平台", evidence=("registry_record",), group="chinadrugtrials.org.cn",
+          interval=8.0, spread=7.0, backfill=True,
+          coverage={"metadata": "登记详情页", "fulltext": "详情页整页文字（含各表格）"}),
     _site("nmpa", "国家药品监督管理局", evidence=("regulatory_notice",), group="nmpa.gov.cn",
           interval=1.0, coverage={"metadata": "公告页", "fulltext": "公告正文", "attachments": "公告附件（直链 11-04 实测 200）"}),
     _site("cde", "国家药品审评中心", evidence=("regulatory_notice",), group="cde.org.cn",
@@ -279,7 +281,7 @@ RETIRED = {
 # 可读开关默认关的来源：NCCN（许可未核实）一定关；本地导入和 SEC 公司概念事实由管理员按需打开。V047 关上的其余来源
 # 2026-11-17 随十个知识库打开（V052）
 # Fierce Pharma 2026-11-20 关掉（主持人批准，V054）：文章页每次 403（Cloudflare 人机验证），不绕过；没有定时计划
-DEFAULT_CLOSED = frozenset({"local_files", "nccn", "sec_companyfacts", "fiercepharma"})
+DEFAULT_CLOSED = frozenset({"local_files", "nccn", "sec_companyfacts", "fiercepharma", "cde_ctr"})
 
 
 def _watch(watch_id, source_id, query="records", *, records=100, pages=1, seconds=120, cadence=86400, lookback=7):
@@ -357,6 +359,9 @@ WATCHES = (
     _watch("cde-zdyz", "cde_zdyz", "https://www.cde.org.cn/zdyz/listpage/9cd8db3b7530c6fa0c86485e563f93c7", records=30),
     _watch("cde-hymlj", "cde_hymlj", "https://www.cde.org.cn/hymlj/listpage/9cd8db3b7530c6fa0c86485e563f93c7", records=30),
     _watch("chictr-list", "chictr", "https://www.chictr.org.cn/searchproj.html", records=30),
+    # 登记平台：默认关闭（DEFAULT_CLOSED），多久读一次和 M44 的定时任务一起定。第一次读用 ops/backfill_source.py cde_ctr
+    _watch("cde-ctr", "cde_ctr", "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlist.dhtml", records=20,
+           seconds=120, cadence=86400, lookback=7),
     _watch("phirda-industry", "phirda_industry", "https://www.phirda.com/news_9.html", records=30, cadence=12 * _H),
     _watch("phirda-policy", "phirda_policy", "https://www.phirda.com/news_10.html", records=30),
     _watch("phirda-rd", "phirda_rd", "https://www.phirda.com/news_11.html", records=30, cadence=12 * _H),

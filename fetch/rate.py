@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import random
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -33,10 +34,13 @@ def _gate_dir() -> Path:
     return path
 
 
-def wait(group: str, interval: float) -> None:
-    """阻塞到本组可以发下一个请求：取号（下一次可发时间往后推 interval），再睡到号上的时间。"""
+def wait(group: str, interval: float, spread: float = 0.0) -> None:
+    """阻塞到本组可以发下一个请求：取号（下一次可发时间往后推 interval），再睡到号上的时间。
+    spread 大于 0：每次的间隔是 interval 到 interval + spread 秒之间的随机数，不按固定节拍（登记平台 M56：8 到 15 秒）。"""
     if interval <= 0:
         return
+    if spread > 0:
+        interval += random.uniform(0, spread)
     path = _gate_dir() / (re.sub(r"[^A-Za-z0-9._-]", "_", group) + ".gate")
     with open(path, "a+") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)  # 关文件时自动解锁
@@ -72,7 +76,10 @@ def wait_for_url(url: str) -> None:
     """按 URL 的主机等限速。"""
     spec = group_for_url(url)
     if spec is not None:
-        wait(spec.rate_group, spec.min_interval_seconds)
+        if spec.interval_spread:
+            wait(spec.rate_group, spec.min_interval_seconds, spec.interval_spread)
+        else:
+            wait(spec.rate_group, spec.min_interval_seconds)
     else:
         wait((urlparse(url).hostname or "unknown").lower(), DEFAULT_INTERVAL)
 

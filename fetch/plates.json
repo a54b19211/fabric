@@ -38,6 +38,7 @@
 {"watch_id": "sec-8k", "tier": "should", "plate": "名单上美股公司的临时公告（M48 起含 6-K）", "since": "2024-01-01", "total_from": "none", "tolerance": 0},
 {"watch_id": "sec-filings", "tier": "should", "plate": "名单上美股公司的 10-K、10-Q、20-F", "since": "2025-01-01", "total_from": "none", "tolerance": 0},
 {"watch_id": "cde-news", "tier": "may", "plate": "CDE 政务新闻，只读最新", "since": null, "total_from": "none", "tolerance": 0},
+{"watch_id": "cde-ctr", "tier": "should", "plate": "登记平台全部登记记录（12-01 共 37,433 条），从最新往后读到底，再扫前几页补新的", "since": null, "total_from": "site", "tolerance": 0},
 {"watch_id": "chictr-list", "tier": "may", "plate": "ChiCTR 只读最新；全站 135,232 条不回填", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "pubmed-drug-trials", "tier": "may", "plate": "检索式命中的最新文献，不回填", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "epmc-bcma-updates", "tier": "may", "plate": "各检索式近期更新，不回填", "since": null, "total_from": "none", "tolerance": 0},

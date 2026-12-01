@@ -88,7 +88,7 @@ PostgreSQL 容器，跑完删掉）、`make check-lock`（要连 PyPI；服务�
 
 ## 怎么加一个来源：一个文件 + 目录里一行
 
-1. `fetch/sites/` 加一个文件，写 `SITE_KEY` 和 `CONFIG`。网页站点写列表入口 `start_urls`、选择器、翻页（照 `nmpa.py`）；接口、RSS
+1. `fetch/sites/` 加一个文件，写 `SITE_KEY` 和 `CONFIG`。网页站点写列表入口 `start_urls`、选择器、翻页（照 `nmpa.py`；列表上的详情链接是脚本、总数写在分页栏的，再配 `list_urls`、`list_total` 两个函数，照 `cde_ctr.py`）；接口、RSS
    写 `"source_type": "api"` 和读取函数 `api_fetcher`（照 `arxiv.py`、`rss_press.py`；一家公司一组的照 `sec_filings.py`）。
 2. 读取函数是一个生成器，从新到旧每读到一条 `yield fetch.api_fields.record(...)`，就是这样一个字典：
    - `site` 来源编号，`key` 这条记录在来源里不变的编号（DOI、公告号、链接）：记录号 = uuid5(site:key)，同一个 key 再读到

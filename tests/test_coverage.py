@@ -19,7 +19,7 @@ from store.record_models import FabricError
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 ENTRY = "https://www.nmpa.gov.cn/xxgk/zhqyj/index.html"
-TIER_COUNTS = {"must": 32, "should": 4, "may": 21, "off": 3}
+TIER_COUNTS = {"must": 32, "should": 5, "may": 21, "off": 3}
 
 
 def row(**given):

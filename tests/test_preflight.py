@@ -68,7 +68,7 @@ def test_all_proxy_fails_exactly_the_domestic_hosts(clean_env):
     assert len(bad) >= 22
     assert {row["watch_id"] for row in bad} == {row["watch_id"] for row in rows if row["expect"] == "direct"}
     assert sum(row["watch_id"].startswith("nmpa-") for row in bad) == 6
-    assert sum(row["watch_id"].startswith("cde-") for row in bad) == 24  # 11 + the 12 cde-xxgk-1-YYYY, cde-work, cde-other of M35-R2
+    assert sum(row["watch_id"].startswith("cde-") for row in bad) == 25  # 11 + the 12 cde-xxgk-1-YYYY, cde-work, cde-other of M35-R2, + cde-hymlj of M57, + cde-ctr of M56
     assert sum(row["watch_id"].startswith("phirda-") for row in bad) == 4
     assert "chictr-list" in {row["watch_id"] for row in bad}
 

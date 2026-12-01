@@ -135,6 +135,8 @@ class BasePaginationDriver(ABC):
         通用实现：用 list_item_selector 从列表页提取详情页链接。
         子类可覆盖以实现自定义提取逻辑。
         """
+        if self.site_cfg.get("list_urls"):  # 站点自己认列表上的详情网址（登记平台的链接是脚本，编号在 id 属性里）
+            return self.site_cfg["list_urls"](page, self.start_url)
         selector = self.site_cfg.get("list_item_selector", "")
         if not selector:
             return []
@@ -222,7 +224,13 @@ class UrlPatternDriver(BasePaginationDriver):
                     return
                 raise
             self.page = number
+            total_of = self.site_cfg.get("list_total")  # 站点配置给了读总数的函数：每页都读，翻到最后一页就停
+            if total_of:
+                self.total = total_of(page_data["page"]) or self.total
             yield page_data["page"]
+            size = self.site_cfg.get("page_size")
+            if total_of and self.total and size and (number + 1) * size >= self.total:
+                return
 
 
 # ===================================================================

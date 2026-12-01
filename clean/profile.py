@@ -104,7 +104,7 @@ EXPERIMENT_LOCATORS = 3  # matches kept per type
 # 不是研究材料的来源角色/类型：实验类型不适用
 NOT_RESEARCH_SOURCES = {"nmpa", "cde", "cde_xxgk", "cde_gs", "cde_ftjpz", "fda_api_drug_label", "fda_api_enforcement", "fda_crl",
                         "who_don", "sec_companyfacts"}
-REGISTRY_SOURCES = {"clinicaltrials", "chictr"}
+REGISTRY_SOURCES = {"clinicaltrials", "chictr", "cde_ctr"}
 LITERATURE_SOURCES = {"europe_pmc", "pubmed"}
 
 

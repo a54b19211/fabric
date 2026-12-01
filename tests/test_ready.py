@@ -389,7 +389,7 @@ def test_main_watch_refuses_an_off_tier_or_unknown_plan_and_reads_nothing(monkey
 def test_main_tier_should_is_allowed_and_off_is_not_a_tier_of_the_three_in_a_row(monkeypatch, cmd):
     monkeypatch.setattr(ready, "check_entry", lambda watch: {"watch_id": watch["id"], "ok": True})
     code, lines, directory = cmd("--tier", "should")
-    assert code == 0 and lines[-1]["entries"] == 4 and lines[-1]["tier"] == "should"
+    assert code == 0 and lines[-1]["entries"] == 5 and lines[-1]["tier"] == "should"
     assert next(directory.glob("ready-*.json")).name.endswith("-should.json")
     with pytest.raises(SystemExit):  # off 档的入口不在三连里
         cmd("--tier", "off")

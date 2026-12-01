@@ -60,7 +60,10 @@ from json.decoder import scanstring
 # Table groups and the repeated "# title（续）" of long attachments every 1500 chars (was 3000), so with the
 # knowledge base chunk_size 2000 every chunk starts at a group with its header.
 # v24 (2026-11-23, chunk audit 2): follows attachment_parse v12.
-PROCESSOR_VERSION = "datafabric.clean_text.v25"
+# v26 (2026-12-01, M56): the CDE clinical trial registry (cde_ctr) pages lose the contact lines (applicant contact,
+# contact name / phone / mobile / email / address / postcode, and the phone, email, address, postcode of each principal
+# investigator; investigator name, title and institution stay). The stored original keeps everything.
+PROCESSOR_VERSION = "datafabric.clean_text.v26"
 
 # ---------------------------------------------------------------- 空白与语言
 
@@ -312,7 +315,8 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
     scanner = _MarkdownBlocks()
     contacts = 0
     for line, offset in _lines_with_offsets(text or ""):
-        if source_id == "chictr" and _CHICTR_CONTACT.match(line.strip()):
+        if (source_id == "chictr" and _CHICTR_CONTACT.match(line.strip())) or (
+                source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
             contacts += 1
             line = ""  # 和模板行一样：删掉这行，并在此处断段
         scanner.feed(line, offset)
@@ -330,6 +334,12 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
 _CHICTR_CONTACT = re.compile(
     r"(?:申请注册联系人|伦理委员会联系|申请单位网址|Applicant(?: address)?\s*[：:]"
     r"|Contact (?:Name|Address) of the ethic committee)")
+
+# 药物临床试验登记与信息公示平台（cde_ctr，M56）的正文每个标签一行“**标签**: 值”（fetch/extractors/cde_ctr.py）：申请人联系人，
+# 联系人的姓名、座机、手机号、Email、邮政地址、邮编，主要研究者的电话、Email、邮政地址、邮编。研究者姓名、学位、职称、单位名称，
+# 各参加机构照留。原件保留
+_CTR_CONTACT = re.compile(
+    r"\*\*(?:申请人联系人|联系人姓名|联系人座机|联系人手机号|联系人Email|联系人邮政地址|联系人邮编|电话|Email|邮政地址|邮编)\*\*:")
 
 # 接口站点把一条记录写成“# 标题”加每个字段一行“**字段名**: 值”（fetch/api_fields.py · _record_to_markdown）。这两个来源
 # 的正文就是这些字段：每个字段写成一节“## 字段名”，值是 JSON 的还原成文字（字符串列表一项一段，对象逐行），空字段不写
