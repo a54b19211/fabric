@@ -242,8 +242,26 @@ SPECS: tuple[CollectionSpec, ...] = (
         {"metadata": "标题、原网址、域名、语言、来源国家", "fulltext": "无（不追抓第三方新闻全文）"},
         license_url="https://www.gdeltproject.org/about.html#termsofuse",
     ),
-    # 批准资料看 Drugs@FDA；说明书/召回覆盖数不能冒充批准覆盖
-    _declared("drugs_fda", "Drugs@FDA", ("regulatory_approval",), "fda.gov"),
+    # M62/M63 美欧监管（家底页第 4 类）：批准记录、橙皮书、EMA 药品总表。批准资料看这几个；说明书/召回覆盖数不能冒充批准覆盖。
+    # 官方说明是公有领域资料（openFDA 条款 CC0）；一条记录的状态会原地改，所以整份重读，没变的版本不重复存。
+    # 接口版（query=records）：一个申请号 / 一个产品一条；整份文件版：批准函网址、专利和独占期（接口里没有）
+    _site("fda_api_drugsfda", "openFDA Drugs@FDA 批准记录（drug/drugsfda）", evidence=("regulatory_approval",), group="api.fda.gov",
+          interval=0.5, incremental=_FULL_REREAD, backfill=True,
+          coverage={"metadata": "申请号、申请人、产品、每次提交和批准的日期与类型", "fulltext": "接口字段"}),
+    _site("fda_api_orangebook", "openFDA 橙皮书（drug/orangebook）", evidence=("regulatory_approval",), group="api.fda.gov",
+          interval=0.5, incremental=_FULL_REREAD, backfill=True,
+          coverage={"metadata": "产品、申请人、治疗等效码、批准日期", "fulltext": "接口字段（没有专利和独占期）"}),
+    _site("fda_drugsfda_files", "Drugs@FDA 整份文件（批准函网址）", evidence=("regulatory_approval",), group="fda.gov",
+          interval=10.0, incremental=_FULL_REREAD, backfill=True,
+          coverage={"metadata": "一个申请号一条：产品、提交、批准函等文件的网址", "fulltext": "文件各表原样"}),
+    _site("fda_orangebook_files", "橙皮书整份文件（专利和独占期）", evidence=("regulatory_approval",), group="fda.gov",
+          interval=10.0, incremental=_FULL_REREAD, backfill=True,
+          coverage={"metadata": "一个产品一条：产品、专利、独占期", "fulltext": "文件各表原样"}),
+    _site("ema_medicines", "EMA 药品总表（JSON 数据文件）", evidence=("regulatory_approval",), group="ema.europa.eu", interval=10.0,
+          incremental=_FULL_REREAD, backfill=True,
+          coverage={"metadata": "一个 EMA 产品号一条（人用、兽用都存）", "fulltext": "全部字段原样"}),
+    # 紫皮书（生物制品）：官方入口没找到（12-02 探路），不猜网址，缺口在这里
+    _declared("purple_book", "FDA 紫皮书（生物制品）", ("regulatory_approval",), "fda.gov"),
     # 原采集层有 DrugBank 的站点配置和抓取器（config/sites/drugbank.py、drugbank_fetcher.py），主线不搬
     _declared("drugbank", "DrugBank", ("drug_database",), "drugbank.com",
               blocked_reason="不在线抓：主持人 2026-11-14 决定退出采集，以后下载 DrugBank 数据库文件（学术许可）离线导入"),
@@ -330,6 +348,13 @@ WATCHES = (
     _watch("fda-drug-safety", "fda_drug_safety",
            "https://www.fda.gov/drugs/drug-safety-and-availability/drug-safety-communications", records=30),
     _watch("ema-news", "ema", records=20, cadence=6 * _H),
+    # M62/M63：整份重读，读到底。接口版约 295 页 / 490 页；整份文件一个请求。刷新频率：官方文件 Drugs@FDA 每个工作日、橙皮书每月、
+    # EMA 每天两次更新；这里 FDA 批准记录一周一次、橙皮书也一周一次（定时间隔上限 7 天）、EMA 一天一次
+    _watch("fda-drugsfda", "fda_api_drugsfda", seconds=120, cadence=7 * 86400),
+    _watch("fda-orangebook", "fda_api_orangebook", seconds=120, cadence=7 * 86400),
+    _watch("fda-drugsfda-files", "fda_drugsfda_files", seconds=120, cadence=7 * 86400),
+    _watch("fda-orangebook-files", "fda_orangebook_files", seconds=120, cadence=7 * 86400),
+    _watch("ema-medicines", "ema_medicines", seconds=120),
     # NMPA 只采药品子栏（fetch/sites/nmpa.py 的 LIST_FILTERS，2026-11-21）：药品频道的列表直接链到 /xxgk/ 正式地址，
     # 原来的 /xxgk/ 混合入口和 /yaopin/ 入口各采一遍，同一篇存两条，器械、化妆品也采进来
     _watch("nmpa-ggtg", "nmpa", "https://www.nmpa.gov.cn/yaopin/ypggtg/index.html", records=30, cadence=6 * _H),

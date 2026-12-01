@@ -38,11 +38,14 @@ STOP_AT_KNOWN = {
 }
 
 
+M62_FULL_REREAD = {"fda_api_drugsfda", "fda_api_orangebook", "fda_drugsfda_files", "fda_orangebook_files", "ema_medicines"}  # M62/M63
+
+
 def test_watchable_set_is_the_earlier_five_and_the_newest_first_lists():
     # 改造前写死的四个来源，加上按整点读取的 GDELT，再加列表从新到旧、靠“遇到已存的就停”增量读的来源；
     # 港交所、NCCN 分组读，也进；本地导入不对外抓，不进
     earlier = {"who_don", "europe_pmc", "clinicaltrials", "sec_companyfacts", "gdelt_doc"}
-    assert catalog.WATCHABLE == earlier | STOP_AT_KNOWN | {"fda_crl", "cde_ftjpz"}  # 后两个整份重读
+    assert catalog.WATCHABLE == earlier | STOP_AT_KNOWN | {"fda_crl", "cde_ftjpz"} | M62_FULL_REREAD  # 后面这些整份重读
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.kind == "stop_at_known"} == STOP_AT_KNOWN
     assert catalog.spec("fda_crl").incremental.kind == "full_reread"  # 成批公布的旧信会排在读过的新信后面：整份重读
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.by_group} == {
@@ -52,7 +55,7 @@ def test_watchable_set_is_the_earlier_five_and_the_newest_first_lists():
 
 def test_blocked_and_declared_sources_are_visible_gaps_not_fetchable():
     gaps = {g["source_id"]: g for g in catalog.gaps()}
-    for source in ("cninfo", "patents", "drugs_fda"):
+    for source in ("cninfo", "patents", "purple_book"):
         assert source in gaps and source not in catalog.FETCHABLE
     # 站点插件采集的来源：可按需读取，但不进固定刷新、标为未经本系统实测
     for source in catalog.SITE_SOURCES:
@@ -451,7 +454,7 @@ def test_the_catalog_watches_are_valid_and_each_names_a_real_list_entry(monkeypa
 
     monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
     found = watches()  # 配置的全部计划，不分档（调度只读 DATAFABRIC_TIERS 里的档：scheduled_watches）
-    assert len(found) == len(catalog.WATCHES) == 61
+    assert len(found) == len(catalog.WATCHES) == 66
     for item in found:
         profile = SITE_PROFILES.get(item.request.source_id)
         if profile is not None:
