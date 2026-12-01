@@ -27,9 +27,10 @@ import shutil
 import uuid
 from functools import lru_cache
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 
 from fetch.projection import project_record
+from store.dsn_safe import safe_create_engine
 from store.record_models import (
     MAX_RESPONSE_BYTES,
     ArchiveImport,
@@ -48,7 +49,7 @@ from store.timestamps import parse_timestamp
 
 @lru_cache(maxsize=2)
 def _engine(url):
-    return create_engine(url, pool_size=3, max_overflow=2, pool_pre_ping=True, connect_args={"connect_timeout": 5})
+    return safe_create_engine(url, pool_size=3, max_overflow=2, pool_pre_ping=True, connect_args={"connect_timeout": 5})
 
 
 def fabric_engine():

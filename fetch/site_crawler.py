@@ -95,11 +95,10 @@ def _store_root() -> Path:
 
 @lru_cache(maxsize=1)
 def _documents_engine():
-    from sqlalchemy import create_engine
-
     from settings import APP
+    from store.dsn_safe import safe_create_engine
 
-    return create_engine(APP.DB_URL, pool_pre_ping=True, connect_args={"options": "-c default_transaction_read_only=on"})
+    return safe_create_engine(APP.DB_URL, pool_pre_ping=True, connect_args={"options": "-c default_transaction_read_only=on"})
 
 
 def _stored_attachment_links(site, parent_url):
@@ -121,10 +120,10 @@ def _stored_attachment_links(site, parent_url):
 
 @lru_cache(maxsize=1)
 def _fabric_reader():
-    from sqlalchemy import create_engine
+    from store.dsn_safe import safe_create_engine
 
     url = os.environ.get("DATAFABRIC_DATABASE_URL", "")
-    return create_engine(url, pool_size=1, max_overflow=1, pool_pre_ping=True) if url else None
+    return safe_create_engine(url, pool_size=1, max_overflow=1, pool_pre_ping=True) if url else None
 
 
 def _article_record(site, key):
