@@ -256,4 +256,5 @@ def test_read_marks_the_shared_topic_rows_and_stored_share_adds_up_without_repea
     assert len(epmc) == 6 and all(by[w]["stored"] == 10150 and by[w]["stored_basis"] == "source_total_overlapping" for w in epmc)
     assert [by[w]["stored_share"] for w in epmc] == [10150, 0, 0, 0, 0, 0]
     assert by["cde-work"]["stored_basis"] is None and by["cde-work"]["stored_share"] == 7
+    assert {by[w]["stored_source"] for w in epmc} == {"europe_pmc"} and by["cde-work"]["stored_source"] is None
     assert got["stored_total"] == 10157 and sum(w["stored_share"] for w in got["watches"]) == 10157

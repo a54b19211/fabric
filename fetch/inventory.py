@@ -331,7 +331,7 @@ def with_dead_note(row: dict) -> dict:
 
 def with_shared_basis(rows: list[dict]) -> list[dict]:
     """专题合计来源（europe_pmc 的 6 个专题计划，fetch/reconcile.py · SHARED_TOPIC_SOURCES）的行：stored 是整个来源的合计（各行相同，
-    专题有重叠），不能按行相加。每行加 stored_basis（这类行是 "source_total_overlapping"，别的行 None）和 stored_share（可以相加的数：
+    专题有重叠），不能按行相加。每行加 stored_basis（这类行是 "source_total_overlapping"，别的行 None）、stored_source（这类行的来源，读的人按它分组只算一次）和 stored_share（可以相加的数：
     这个来源在目录里的第一个计划那一行放来源合计，同来源别的行是 0；别的来源等于 stored）。读的人按 stored_share 加总就不会重复。"""
     from fetch.catalog import WATCHES
 
@@ -344,7 +344,7 @@ def with_shared_basis(rows: list[dict]) -> list[dict]:
     for row in rows:
         source = source_of.get(row["watch_id"])
         shared = source in reconcile.SHARED_TOPIC_SOURCES
-        out.append({**row, "stored_basis": reconcile.SOURCE_TOTAL_NOTE if shared else None,
+        out.append({**row, "stored_basis": reconcile.SOURCE_TOTAL_NOTE if shared else None, "stored_source": source if shared else None,
                     "stored_share": row["stored"] if not shared or first[source] == row["watch_id"] else 0})
     return out
 
