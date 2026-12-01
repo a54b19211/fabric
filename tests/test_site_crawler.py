@@ -1135,3 +1135,23 @@ def test_nmpa_policy_interpretation_takes_the_drug_picture_and_video_sub_columns
     assert device_pic not in opened and cosmetic_video not in opened
     by_url = {r.source_record_id: json.loads(r.raw_content) for r in got["records"]}
     assert by_url[picture]["role"] == "web_capture" and by_url[video]["role"] == "web_capture"
+
+
+def test_nmpa_consultation_takes_drug_and_general_sub_columns_but_not_device_or_cosmetic(fake_web, monkeypatch):
+    """征求意见入口（12-01 产品定）：药品子栏和综合子栏都读，器械、化妆品子栏跳过、不打开。"""
+    base = "https://www.nmpa.gov.cn/xxgk/zhqyj/"
+    drug, general = base + "zhqyjyp/20261101100000111.html", base + "zhqyjzh/20261102100000222.html"
+    device, cosmetic = base + "zhqyjylqx/20261103100000333.html", base + "zhqyjhzhp/20261104100000444.html"
+
+    class Driver:
+        def iter_detail_urls(self):
+            yield from [drug, general, device, cosmetic]
+
+    monkeypatch.setattr(site_crawler, "make_driver", lambda site, profile, url: Driver())
+    got = read_public(FetchRequest(source_id="nmpa", query="https://www.nmpa.gov.cn/xxgk/zhqyj/index.html",
+                                   max_records=100))
+    assert pages_of(got) == [drug, general]
+    assert [(s["url"], s["reason"]) for s in got["skipped_items"]] == [(device, "outside_column"),
+                                                                       (cosmetic, "outside_column")]
+    opened = [u for u, _ in fake_web["fetch"]]
+    assert device not in opened and cosmetic not in opened

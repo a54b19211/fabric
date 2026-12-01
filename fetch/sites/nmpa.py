@@ -28,7 +28,8 @@ LIST_FILTERS = {
     # 已用 /xxgk/ 地址存过的按编号判重跳过（duplicate_article）
     _YP + "/ypggtg/index.html": r"/xxgk/ggtg/ypggtg/|/yaopin/ypggtg/\d",  # 药品公告通告（站点无“共N页”，约 80 页）
     _YP + "/ypfgwj/index.html": r"/xxgk/fgwj/",                    # 药品法规文件（75 页，最早 1998 年）
-    _XX + "/zhqyj/index.html": r"/xxgk/zhqyj/zhqyjyp/",            # 征求意见，只要药品子栏（29 页 570 条，混器械、化妆品）
+    # 征求意见：药品子栏 zhqyjyp，加综合子栏 zhqyjzh（12-01 产品定，23 条）；器械 zhqyjylqx、化妆品 zhqyjhzhp 不采（29 页 570 条，混着）
+    _XX + "/zhqyj/index.html": r"/xxgk/zhqyj/zhqyjyp/|/xxgk/zhqyj/zhqyjzh/",
     # 药品政策解读；12-01 产品定：图解政策·药品（tjzhc/tjzhcyp）、视频解读·药品（shpjd/shpjdyp）也算本栏（图只记图片地址、
     # 视频只记页面和视频地址，extra.media / content_in_media）；器械、化妆品的图解、视频子栏照旧 outside_column
     _YP + "/ypzhcjd/index.html": r"/xxgk/zhcjd/zhcjdyp/|/xxgk/zhcjd/tjzhc/tjzhcyp/|/xxgk/zhcjd/shpjd/shpjdyp/|/yaopin/ypzhcjd/\d",
