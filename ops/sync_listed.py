@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 DEFAULT_SOURCE = "http://127.0.0.1:8100/api/objects/listed-pharma"
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "fetch" / "sites" / "listed_companies.json"
+CATEGORY_NOTE = "按名称初分，未核"  # 类别还没人核过的条目带这句；核过的没有这个键
 CATEGORIES = ("药企", "研发外包", "器械", "医疗服务", "健康服务", "医药流通", "其他", "重复柜台")
 
 
@@ -63,6 +64,13 @@ def category_of(row: dict | None, builtin: dict, key: str) -> str | None:
     return builtin.get(key)
 
 
+def note_of(row: dict | None, unreviewed: set, code: str) -> str | None:
+    """这家的类别核过没有：名单行自己写了类别的看行上有没有标注；用 builtin_categories 的看它在不在未核名单里。"""
+    if row and row.get("category"):
+        return row.get("category_note")
+    return CATEGORY_NOTE if code in unreviewed else None
+
+
 def rmb_counter_of(code: str, codes: set[str]) -> str | None:
     """人民币柜台（8xxxx）而且港元柜台也在清单里：返回港元柜台代码（读取端同一条规则，fetch/extractors/hkex_fetcher）。"""
     if code.startswith("8") and code.isdigit() and str(int(code) - 80000).zfill(5) in codes:
@@ -70,7 +78,7 @@ def rmb_counter_of(code: str, codes: set[str]) -> str | None:
     return None
 
 
-def hk_entries(atlas_hk: dict, builtin_hk: list[dict], inactive: set, hk_cat: dict, prev_hk: dict, report: dict) -> dict[str, dict]:
+def hk_entries(atlas_hk: dict, builtin_hk: list[dict], inactive: set, hk_cat: dict, hk_unrev: set, prev_hk: dict, report: dict) -> dict[str, dict]:
     """港股：先放原 183 家（原有的 name、stock_id 优先），再并名单里的港股行；每家带类别。"""
     hk: dict[str, dict] = {}
     for c in builtin_hk:
@@ -91,13 +99,15 @@ def hk_entries(atlas_hk: dict, builtin_hk: list[dict], inactive: set, hk_cat: di
     for code, entry in hk.items():
         entry["stock_id"] = entry["stock_id"] or prev_hk.get(code)
         entry["category"] = category_of(atlas_hk.get(code), hk_cat, code)
+        if note_of(atlas_hk.get(code), hk_unrev, code):
+            entry["category_note"] = CATEGORY_NOTE
         dup = rmb_counter_of(code, set(hk))
         if dup:
             entry["rmb_counter_of"] = dup
     return hk
 
 
-def us_entries(atlas_us: dict, builtin_us: list[str], inactive: set, us_cat: dict) -> dict[str, dict]:
+def us_entries(atlas_us: dict, builtin_us: list[str], inactive: set, us_cat: dict, us_unrev: set) -> dict[str, dict]:
     us: dict[str, dict] = {t: {"ticker": t, "cik": None, "from": "builtin"} for t in builtin_us
                            if ("NASDAQ", t) not in inactive and ("NYSE", t) not in inactive}
     for t, row in sorted(atlas_us.items()):
@@ -106,6 +116,8 @@ def us_entries(atlas_us: dict, builtin_us: list[str], inactive: set, us_cat: dic
         entry["name_cn"], entry["name_en"], entry["exchange"] = row["name_cn"], row["name_en"], row["exchange"]
     for t, entry in us.items():
         entry["category"] = category_of(atlas_us.get(t), us_cat, t)
+        if note_of(atlas_us.get(t), us_unrev, t):
+            entry["category_note"] = CATEGORY_NOTE
     return us
 
 
@@ -136,8 +148,9 @@ def keys_of(data: dict | None) -> set[str]:
 
 
 def cninfo_entries(active: list[dict]) -> list[dict]:
+    rows = [r for r in sorted(active, key=lambda r: r["code"]) if r["exchange"] in ("SSE", "SZSE")]
     return [{"code": r["code"], "name_cn": r["name_cn"], "exchange": r["exchange"], "cninfo_org_id": r.get("cninfo_org_id"),
-             "category": r["category"]} for r in sorted(active, key=lambda r: r["code"]) if r["exchange"] in ("SSE", "SZSE")]
+             "category": r["category"], **({"category_note": CATEGORY_NOTE} if r.get("category_note") else {})} for r in rows]
 
 
 def summary_of(formal: dict, extra: dict, previous: dict | None, rows: list[dict]) -> dict:
@@ -148,6 +161,7 @@ def summary_of(formal: dict, extra: dict, previous: dict | None, rows: list[dict
             "extra_hkex": len(extra["hkex"]), "extra_sec": len(extra["sec"]),
             "added": sorted(now - before) if previous else None, "removed": sorted(before - now) if previous else None,
             "by_category": {cat: sum(e["category"] == cat for e in every) for cat in CATEGORIES},
+            "category_unreviewed": sum(bool(e.get("category_note")) for e in every),
             "skipped_bse": sum(r["exchange"] == "BSE" for r in rows), "requests": 0}
 
 
@@ -169,10 +183,11 @@ def build(atlas: dict, builtin_hk: list[dict], builtin_us: list[str], previous: 
     inactive = {(r["exchange"], r["code"]) for r in rows if r.get("active") is False}
     active = [r for r in rows if r.get("active", True)]
     prev_hk = {c["code"]: c.get("stock_id") for c in (previous or {}).get("hkex", [])}
+    unrev = lambda m: set((atlas.get("builtin_category_unreviewed") or {}).get(m, []))  # noqa: E731
     by_code = lambda ex: {r["code"]: r for r in active if r["exchange"] in ex}  # noqa: E731
     report: dict = {"conflicts": [], "patch_for_atlas": []}
-    hk = hk_entries(by_code(("HKEX",)), builtin_hk, inactive, cats.get("HKEX", {}), prev_hk, report)
-    us = us_entries(by_code(("NASDAQ", "NYSE")), builtin_us, inactive, cats.get("US", {}))
+    hk = hk_entries(by_code(("HKEX",)), builtin_hk, inactive, cats.get("HKEX", {}), unrev("HKEX"), prev_hk, report)
+    us = us_entries(by_code(("NASDAQ", "NYSE")), builtin_us, inactive, cats.get("US", {}), unrev("US"))
     hkex, sec = [hk[c] for c in sorted(hk) if hk[c]["stock_id"]], [us[t] for t in sorted(us)]
     cninfo = cninfo_entries(active)
     check_entries(list(hk.values()) + sec + cninfo)

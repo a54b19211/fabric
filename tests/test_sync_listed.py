@@ -118,3 +118,15 @@ def test_the_real_builtin_lists_are_all_kept(monkeypatch):
     formal, _, _ = sync_listed.build({"version": "v", "orgs": [], "builtin_categories": cats}, hk, us, None)
     assert len(formal["hkex"]) == 183 and len(formal["sec"]) == 35 and formal["pending_stock_id"] == []
     assert {c["code"] for c in hk} == {c["code"] for c in formal["hkex"]}
+
+
+def test_unreviewed_categories_carry_the_note_into_the_list_and_reviewed_ones_do_not():
+    data = atlas(row(name_cn="恒瑞A", exchange="SSE", code="600276", category_note="按名称初分，未核"),
+                 row(name_cn="某", exchange="SZSE", code="002422"), row(name_cn="恒瑞", code="01276", hkex_stock_id=7))
+    data["builtin_category_unreviewed"] = {"HKEX": ["00241", "00013"], "US": ["ONC"]}
+    formal, _, report = sync_listed.build(data, BUILTIN_HK, BUILTIN_US, None)
+    noted = {c["code"] for c in formal["hkex"] if c.get("category_note")}
+    assert noted == {"00241", "00013"}                         # 06618、86618 复核过；01276 的行没写标注
+    assert {c["ticker"] for c in formal["sec"] if c.get("category_note")} == {"ONC"}
+    assert {c["code"] for c in formal["cninfo"] if c.get("category_note")} == {"600276"}
+    assert report["category_unreviewed"] == 4
