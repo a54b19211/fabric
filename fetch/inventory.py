@@ -329,14 +329,37 @@ def with_dead_note(row: dict) -> dict:
     return {**row, "dead_links": dead, **({"note": f"采齐，另有 {dead} 篇站上死链"} if dead and row["verdict"] == "ok" else {})}
 
 
+def with_shared_basis(rows: list[dict]) -> list[dict]:
+    """专题合计来源（europe_pmc 的 6 个专题计划，fetch/reconcile.py · SHARED_TOPIC_SOURCES）的行：stored 是整个来源的合计（各行相同，
+    专题有重叠），不能按行相加。每行加 stored_basis（这类行是 "source_total_overlapping"，别的行 None）和 stored_share（可以相加的数：
+    这个来源在目录里的第一个计划那一行放来源合计，同来源别的行是 0；别的来源等于 stored）。读的人按 stored_share 加总就不会重复。"""
+    from fetch.catalog import WATCHES
+
+    source_of, first = {}, {}
+    for watch in WATCHES:
+        source = watch["request"]["source_id"]
+        source_of[watch["id"]] = source
+        first.setdefault(source, watch["id"])
+    out = []
+    for row in rows:
+        source = source_of.get(row["watch_id"])
+        shared = source in reconcile.SHARED_TOPIC_SOURCES
+        out.append({**row, "stored_basis": reconcile.SOURCE_TOTAL_NOTE if shared else None,
+                    "stored_share": row["stored"] if not shared or first[source] == row["watch_id"] else 0})
+    return out
+
+
 def read() -> dict:
-    """GET /api/fabric/collection/inventory：快照原样读出，只读两张小表。{"snapshot_at": 最近一次或 None, "watches": [...], "samples": [...]}。"""
+    """GET /api/fabric/collection/inventory：快照读出，只读两张小表。{"snapshot_at": 最近一次或 None, "watches": [...], "samples": [...]}。
+    watches 每行另带 stored_basis、stored_share（专题合计来源的行不能按 stored 相加，按 stored_share 加）；stored_total 是去重后的总数。"""
     engine = records.fabric_engine()
     watches = _run(engine, "SELECT * FROM fabric_inventory_watch ORDER BY watch_id", {})
     samples = _run(engine, "SELECT * FROM fabric_inventory_sample ORDER BY watch_id, rank", {})
     keep = [c for c in WATCH_COLUMNS if c not in ("source_id",)]
+    rows = with_shared_basis([with_dead_note({c: _iso(w[c]) for c in keep}) for w in watches])
     return {"snapshot_at": _iso(max((w["snapshot_at"] for w in watches), default=None)),
-            "watches": [with_dead_note({c: _iso(w[c]) for c in keep}) for w in watches],
+            "stored_total": sum(row["stored_share"] for row in rows),
+            "watches": rows,
             "samples": [{**{k: v for k, v in s.items()}, "version_id": s["version_id"].strip()} for s in samples]}
 
 

@@ -237,3 +237,23 @@ def test_read_gives_the_dead_link_note_only_for_a_complete_entry_that_has_dead_l
     assert "note" not in got["cde-policy"] and got["cde-policy"]["dead_links"] == 0
     rows[0] = {**rows[0], "verdict": "short"}
     assert "note" not in {w["watch_id"]: w for w in inventory.read()["watches"]}["cde-work"]
+
+
+def test_read_marks_the_shared_topic_rows_and_stored_share_adds_up_without_repeats(monkeypatch):
+    """europe_pmc 的 6 个专题行各显示来源合计 10150：stored 不能按行加（雷达加了 6 遍），按 stored_share 加，stored_total 已去重。"""
+    from fetch.catalog import WATCHES
+
+    base = {"scheduled": True, "plates_version": "v", "state": "idle", "site_total": None, "gap": None, "earliest_date": None,
+            "latest_date": None, "last_success_at": None, "bottom_reached_at": None, "record_keys": [], "source_seq": 1,
+            "snapshot_at": NOW, "tier": "must", "verdict": "ok"}
+    epmc = [w["id"] for w in WATCHES if w["request"]["source_id"] == "europe_pmc"]
+    rows = [{**base, "watch_id": w, "source_id": "europe_pmc", "stored": 10150} for w in epmc]
+    rows += [{**base, "watch_id": "cde-work", "source_id": "cde", "stored": 7}]
+    monkeypatch.setattr(records, "fabric_engine", lambda: object())
+    monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: rows if "fabric_inventory_watch" in sql else [])
+    got = inventory.read()
+    by = {w["watch_id"]: w for w in got["watches"]}
+    assert len(epmc) == 6 and all(by[w]["stored"] == 10150 and by[w]["stored_basis"] == "source_total_overlapping" for w in epmc)
+    assert [by[w]["stored_share"] for w in epmc] == [10150, 0, 0, 0, 0, 0]
+    assert by["cde-work"]["stored_basis"] is None and by["cde-work"]["stored_share"] == 7
+    assert got["stored_total"] == 10157 and sum(w["stored_share"] for w in got["watches"]) == 10157
