@@ -36,23 +36,6 @@ class _AppSettings(BaseSettings):
     TASK_RETRIES: int = 3
     TASK_RETRY_DELAY: int = 10              # 秒
 
-    # ======================== zk 文档库（只读：站点附件链接，fetch/site_crawler.py）========================
-    DB_HOST: str = ""
-    DB_PORT: int = 5432
-    DB_NAME: str = ""
-    DB_USER: str = ""
-    DB_PASSWORD: str = ""
-
-    @property
-    def DB_URL(self) -> str:
-        """SQLAlchemy 连接串，未配置时返回空字符串。"""
-        if not self.DB_HOST or not self.DB_NAME:
-            return ""
-        return (
-            f"postgresql+psycopg2://{self.DB_USER}:{self.DB_PASSWORD}"
-            f"@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
-        )
-
 
 # 全局单例——整个项目统一用这个
 APP = _AppSettings()

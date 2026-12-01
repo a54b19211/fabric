@@ -26,8 +26,6 @@ GroupStart(第几组)，并从续读位置所在的那一组读起，不重放�
 - "by_url"，source_record_ids=详情页 URL：重抓这些页面及其附件；
 - 站点配置里的某个 start_url：按翻页驱动列出详情页（表格页站点则逐张表），读 max_records 条，可续页；
 - "records"（接口站点）：按站点的接口拉取函数逐条读，可续读；
-- "stored_attachments"，source_record_ids=已存文档 URL：按 documents 库 attachments 表记录的链接
-  重新下载附件原件（只读那张表，父页面不重抓）。
 打开页面、下载附件、接口请求之前都等站点的限速（fetch.transport.wait / get；接口请求和附件下载的超时与 429 有界重试
 也在 get 里）。读几条（max_records，页面和附件都算）、截止时间、“连续读到已存的就停”在这里的循环里数（transport.Budget）。
 """
@@ -62,7 +60,6 @@ from store.record_models import (
     GroupStart,
     ItemUnreadable,
     ReRead,
-    make_uuid,
     source_time,
 )
 
@@ -91,31 +88,6 @@ def _store_root() -> Path:
     from settings import APP
 
     return Path(APP.RAW_DIR)
-
-
-@lru_cache(maxsize=1)
-def _documents_engine():
-    from settings import APP
-    from store.dsn_safe import safe_create_engine
-
-    return safe_create_engine(APP.DB_URL, pool_pre_ping=True, connect_args={"options": "-c default_transaction_read_only=on"})
-
-
-def _stored_attachment_links(site, parent_url):
-    """documents 库 attachments 表里这个父文档的附件链接（只读、有界）。文档 uuid = uuid5(URL)。"""
-    from sqlalchemy import text
-
-    with _documents_engine().begin() as conn:
-        conn.execute(text("SET LOCAL statement_timeout='10s'"))
-        rows = conn.execute(
-            text(
-                "SELECT a.file_url, a.file_name FROM attachments a JOIN documents d ON d.uuid=a.parent_uuid "
-                "WHERE a.parent_uuid=:uuid AND d.source_site=:site AND NOT a.is_deleted AND a.file_url<>'' "
-                "ORDER BY a.id LIMIT 50"
-            ),
-            {"uuid": make_uuid(parent_url), "site": site},
-        ).all()
-    return [{"url": r[0], "text": r[1] or ""} for r in rows]
 
 
 @lru_cache(maxsize=1)
@@ -740,7 +712,7 @@ def _moved_position(reader) -> dict:
 
 
 def _read_named(request, reader, start):
-    """query=by_url / stored_attachments：父项就是请求里的记录号，按顺序读。"""
+    """query=by_url：父项就是请求里的记录号，按顺序读。"""
     start_i, start_a, start_recorded = start[:3]
     for url in request.source_record_ids:
         if not _on_site(reader.site, url):
@@ -749,17 +721,8 @@ def _read_named(request, reader, start):
         reader.position = position
         url = request.source_record_ids[position]
         skip = start_a if position == start_i else 0
-        if request.query == "by_url":
-            reader.page(url, skip_attachments=skip,
-                        record_page=not (position == start_i and start_recorded))
-            continue
-        for k, link in enumerate(_stored_attachment_links(reader.site, url)):
-            if k < skip:
-                continue
-            try:
-                reader.attachment(link, url, None, "stored_attachments_table")
-            except transport.Stop as stop_here:
-                raise _Resume(stop_here.reason, k, page_recorded=False) from None
+        reader.page(url, skip_attachments=skip,
+                    record_page=not (position == start_i and start_recorded))
 
 
 def _read_site_records(request, reader, start):
@@ -1065,7 +1028,7 @@ def read_site(request) -> dict:
         start = _cursor(request)
         reader.resume = _cursor_extra(request)
         reader.position, reader.group = start[0], start[3]
-        if request.query in {"by_url", "stored_attachments"}:
+        if request.query == "by_url":
             _read_named(request, reader, start)
         elif reader.profile.get("source_type") in ("api", "table_page", "json_list"):
             _read_site_records(request, reader, start)

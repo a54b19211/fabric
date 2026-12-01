@@ -300,19 +300,6 @@ def test_list_mode_only_accepts_the_sites_declared_start_urls(fake_web):
     assert batch["error"]["code"] == "unknown_start_url"
 
 
-def test_stored_attachments_mode_refetches_originals_listed_in_the_documents_store(fake_web, monkeypatch):
-    monkeypatch.setattr(
-        site_crawler, "_stored_attachment_links", lambda site, parent: [{"url": ATT1, "text": "附件1"}]
-    )
-    batch = read_public(FetchRequest(source_id="nmpa", query="stored_attachments", source_record_ids=[PAGE]))
-    roles = records_by_role(batch)
-    assert "web_capture" not in roles  # 原页面不重抓
-    [(record, data)] = roles["attachment"]
-    assert record.source_record_id == site_crawler.attachment_record_id(PAGE, ATT1) and data["parent_record_id"] == PAGE
-    assert data["discovered_from"] == "stored_attachments_table"
-    assert fake_web["fetch"] == []
-
-
 def test_projection_of_capture_and_attachment(fake_web):
     batch = read_public(FetchRequest(source_id="nmpa", query="by_url", source_record_ids=[PAGE]))
     page, att = batch["records"][0], batch["records"][1]
@@ -336,18 +323,6 @@ def test_projection_of_capture_and_attachment(fake_web):
         project_record(
             "nmpa", ArchiveRecord(source_record_id=PAGE, record_kind="document", raw_content=json.dumps({"x": 1}))
         )
-
-
-def test_same_file_under_two_channel_pages_is_two_stable_records(fake_web, monkeypatch):
-    """NMPA 同一公告在两个栏目各有一个页面地址、附件链接相同（11-04 真实数据）。父页面+附件成对作为记录，
-    各自稳定，不会因为从另一个父页面读到而来回换版本。"""
-    other = "https://www.nmpa.gov.cn/yaopin/ypggtg/20261101120000123.html"
-    monkeypatch.setattr(site_crawler, "_stored_attachment_links", lambda site, parent: [{"url": ATT1, "text": "附件1"}])
-    batch = read_public(FetchRequest(source_id="nmpa", query="stored_attachments", source_record_ids=[PAGE, other]))
-    ids = [r.source_record_id for r in batch["records"]]
-    assert len(set(ids)) == 2 and all(i.endswith("#attachment=" + ATT1) for i in ids)
-    again = read_public(FetchRequest(source_id="nmpa", query="stored_attachments", source_record_ids=[PAGE]))
-    assert again["records"][0].raw_content == batch["records"][0].raw_content
 
 
 def test_nmpa_list_reads_only_its_drug_column_and_each_article_once(fake_web, monkeypatch):

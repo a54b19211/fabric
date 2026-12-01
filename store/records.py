@@ -568,7 +568,7 @@ def _ranked(where, mode):
 
 
 def backfill_rank(source_id, *, batch=500):
-    """给 V021 以前存的版本补排序键（ops/backfill_version_rank.py），一次最多 batch 个；返回补了几个。"""
+    """给 V021 以前存的版本补排序键，一次最多 batch 个；返回补了几个。"""
     with fabric_engine().begin() as conn:
         conn.execute(text("SET LOCAL statement_timeout = '30000ms'"))
         return conn.execute(text(

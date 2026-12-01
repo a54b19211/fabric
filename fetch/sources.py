@@ -114,8 +114,8 @@ def read_public(request: FetchRequest) -> dict:
 
 def read_entry(request) -> str | None:
     """这次读取的入口，store.records 写进每个新版本的 payload.entry：列表网页站点是列表入口网址，接口来源是查询词
-    （都是 request.query）。按网址重抓（by_url）、重下已存附件（stored_attachments）和按编号重采不是从入口读的：没有入口。"""
-    if request.source_record_ids or request.query in ("by_url", "stored_attachments"):
+    （都是 request.query）。按网址重抓（by_url）和按编号重采不是从入口读的：没有入口。"""
+    if request.source_record_ids or request.query == "by_url":
         return None
     return request.query
 

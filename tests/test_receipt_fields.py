@@ -276,7 +276,6 @@ def test_the_entry_of_a_read_is_its_query_except_for_reads_that_do_not_start_fro
     assert read_entry(FetchRequest(source_id="cde", query=START)) == START
     assert read_entry(FetchRequest(source_id="clinicaltrials", query="AREA[Phase]PHASE3")) == "AREA[Phase]PHASE3"
     assert read_entry(FetchRequest(source_id="nmpa", query="by_url", source_record_ids=["https://x"])) is None
-    assert read_entry(FetchRequest(source_id="nmpa", query="stored_attachments", source_record_ids=["https://x"])) is None
     assert read_entry(FetchRequest(source_id="clinicaltrials", query="*", source_record_ids=["NCT01234567"])) is None
 
 

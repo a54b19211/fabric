@@ -5,7 +5,7 @@
 #   scripts/fabric.sh check-db [--reset]                 隔离库 fabric_check：没有就建，迁移跑到最新；--reset 先删再建
 #
 # 环境变量 FABRIC_DB（只许 fabric 或 fabric_check）：给了，就把连接串（DATAFABRIC_DATABASE_URL）里的库名换成它；
-# 会写库的命令（如 ops/recollect.py）要求显式给；不给时连正式库，只读命令用。DB_NAME 是 zk 文档库（zk_legacy），不是资料库，不换。
+# 会写库的命令（如 ops/recollect.py）要求显式给；不给时连正式库，只读命令用。
 # 这个脚本不打印连接串和令牌（不 echo 任何变量，不开 set -x）。
 set -eu
 
