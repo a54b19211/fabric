@@ -109,3 +109,49 @@ def history(conn, nct: str):
     return [dict(r) for r in conn.execute(text(
         "SELECT " + ", ".join(COLUMNS) + " FROM fabric_registry_history WHERE nct_id=:n ORDER BY archive_month"),
         {"n": nct}).mappings()]
+
+
+def public_row(row: dict) -> dict:
+    """接口里一个历史版本的样子：几项加出处，标明按月归档、不是当天采的。"""
+    created = row.get("snapshot_created_at")
+    return {
+        "nct_id": row["nct_id"],
+        "archive_month": row["archive_month"],
+        "snapshot_id": row.get("snapshot_id"),
+        "snapshot_created_at": created.isoformat() if hasattr(created, "isoformat") else created,
+        "archive_file": row.get("archive_file"),
+        "facts": {k: row.get(k) for k in TRACKED},
+        "precision": "month",
+        "note": PRECISION_NOTE,
+        "source": CITE,
+        "origin": row.get("origin") or ORIGIN,
+    }
+
+
+def series_of(rows):
+    """一批历史行（可含多个试验）→ {登记号: {"versions": [...], "changes": [...]}}。版本是“从这个归档月份起的样子”
+    （没变的月份不重复存，所以某个时间的样子 = 不晚于它的最后一行）；changes 是相邻两个存下的版本之间的变化。"""
+    by_nct = {}
+    for r in rows:
+        by_nct.setdefault(r["nct_id"], []).append(r)
+    out = {}
+    for nct, items in by_nct.items():
+        items = sorted(items, key=lambda r: r["archive_month"])
+        out[nct] = {"versions": [public_row(r) for r in items], "changes": changes(items)}
+    return out
+
+
+def series(nct_ids):
+    """只读：按登记号取历史版本和变化（接口 /api/fabric/registry-history 用）。"""
+    from sqlalchemy import text
+
+    from store.records import fabric_engine
+
+    ids = sorted({n.strip().upper() for n in nct_ids if n and n.strip()})
+    with fabric_engine().connect() as conn:
+        rows = [dict(r) for r in conn.execute(text(
+            "SELECT " + ", ".join(COLUMNS) + " FROM fabric_registry_history WHERE nct_id = ANY(:ids) "
+            "ORDER BY nct_id, archive_month"), {"ids": ids}).mappings()]
+    got = series_of(rows)
+    return {"source": CITE, "note": PRECISION_NOTE, "precision": "month",
+            "trials": {n: got.get(n, {"versions": [], "changes": []}) for n in ids}}

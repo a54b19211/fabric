@@ -79,3 +79,31 @@ def test_migration_and_wipe_keep():
 def test_spellings_that_changed_between_archives_do_not_count_as_changes():
     assert rh.norm_status("Unknown status") == "UNKNOWN" == rh.norm_status("UNKNOWN")
     assert rh.norm_phase("Early Phase 1") == ["EARLY_PHASE1"] == rh.norm_phase("EARLY_PHASE1")
+
+
+def _stored(nct, month, status, pcd="2027-01-31"):
+    return {"nct_id": nct, "archive_month": month, "snapshot_id": 1, "snapshot_created_at": f"{month}-01T06:00:00Z",
+            "archive_file": "AACT flat", "status": status, "primary_completion_date": pcd, "enrollment": 10,
+            "phase": ["PHASE3"], "lead_sponsor": "X", "origin": rh.ORIGIN}
+
+
+def test_series_gives_versions_and_changes_each_with_the_precision_and_source():
+    got = rh.series_of([_stored("N1", "2025-06", "TERMINATED"), _stored("N1", "2025-03", "RECRUITING")])
+    v = got["N1"]["versions"]
+    assert [x["archive_month"] for x in v] == ["2025-03", "2025-06"]
+    assert all(x["precision"] == "month" and x["source"] == "来自 AACT（CTTI）" and x["note"].startswith("按月归档") for x in v)
+    (c,) = got["N1"]["changes"]
+    assert (c["field"], c["old"], c["new"], c["from_month"], c["to_month"]) == ("status", "RECRUITING", "TERMINATED", "2025-03", "2025-06")
+
+
+def test_the_read_route_needs_the_read_token_and_answers_from_the_series(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from api.main import app
+
+    monkeypatch.setenv("DATAFABRIC_READ_TOKEN", "t-read")
+    monkeypatch.setattr(rh, "series", lambda ids: {"source": rh.CITE, "trials": {i: {"versions": [], "changes": []} for i in ids}})
+    client = TestClient(app)
+    assert client.get("/api/fabric/registry-history", params={"nct_ids": "N1"}).status_code == 401
+    ok = client.get("/api/fabric/registry-history", params={"nct_ids": ["N1", "N2"]}, headers={"Authorization": "Bearer t-read"})
+    assert ok.status_code == 200 and sorted(ok.json()["trials"]) == ["N1", "N2"] and ok.json()["source"] == "来自 AACT（CTTI）"

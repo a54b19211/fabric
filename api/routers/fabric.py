@@ -237,6 +237,15 @@ def registry_changes(
     return _call(for_versions, source_id, is_demo, version_ids, mode, cutoff)
 
 
+@router.get("/registry-history", dependencies=[Depends(require_read)])
+def registry_history(nct_ids: Annotated[list[str], Query(min_length=1, max_length=50)]):
+    """登记库试验的历史版本（取自 AACT 按月归档，M65）和相邻版本之间的变化。只读；每条都标“按月归档，变化发生在某月
+    到某月之间”和“来自 AACT（CTTI）”。不是版本读取的一部分：不占 published_seq，不进 /changes。"""
+    from store import registry_history as history
+
+    return _call(history.series, nct_ids)
+
+
 @router.get("/version-differences", dependencies=[Depends(require_read)])
 def version_differences(
     source_id: str,
