@@ -109,7 +109,7 @@ def hk_entries(atlas_hk: dict, builtin_hk: list[dict], inactive: set, hk_cat: di
 
 def us_entries(atlas_us: dict, builtin_us: list[str], inactive: set, us_cat: dict, us_unrev: set) -> dict[str, dict]:
     us: dict[str, dict] = {t: {"ticker": t, "cik": None, "from": "builtin"} for t in builtin_us
-                           if ("NASDAQ", t) not in inactive and ("NYSE", t) not in inactive}
+                           if ("NASDAQ", t) not in inactive and ("NYSE", t) not in inactive and ("OTC", t) not in inactive}
     for t, row in sorted(atlas_us.items()):
         entry = us.setdefault(t, {"ticker": t, "cik": None, "from": "atlas"})
         entry["cik"] = entry["cik"] or row.get("cik")
@@ -136,7 +136,7 @@ def check_not_shrunk(hkex: list[dict], us: dict, builtin_hk: list[dict], builtin
     was_hk = {c["code"] for c in builtin_hk} | {c["code"] for c in (previous or {}).get("hkex", [])}
     was_us = set(builtin_us) | {c["ticker"] for c in (previous or {}).get("sec", [])}
     lost_hk = sorted(c for c in was_hk - {e["code"] for e in hkex} if ("HKEX", c) not in inactive)
-    lost_us = sorted(t for t in was_us - set(us) if ("NASDAQ", t) not in inactive and ("NYSE", t) not in inactive)
+    lost_us = sorted(t for t in was_us - set(us) if ("NASDAQ", t) not in inactive and ("NYSE", t) not in inactive and ("OTC", t) not in inactive)
     if (lost_hk or lost_us) and not allow_drop:
         raise SyncError("新清单比原来在采的少了：港股 " + "、".join(lost_hk) + "；美股 " + "、".join(lost_us)
                         + "（要少就在名单里标 active=false，或加 --allow-drop）")
@@ -187,7 +187,7 @@ def build(atlas: dict, builtin_hk: list[dict], builtin_us: list[str], previous: 
     by_code = lambda ex: {r["code"]: r for r in active if r["exchange"] in ex}  # noqa: E731
     report: dict = {"conflicts": [], "patch_for_atlas": []}
     hk = hk_entries(by_code(("HKEX",)), builtin_hk, inactive, cats.get("HKEX", {}), unrev("HKEX"), prev_hk, report)
-    us = us_entries(by_code(("NASDAQ", "NYSE")), builtin_us, inactive, cats.get("US", {}), unrev("US"))
+    us = us_entries(by_code(("NASDAQ", "NYSE", "OTC")), builtin_us, inactive, cats.get("US", {}), unrev("US"))
     hkex, sec = [hk[c] for c in sorted(hk) if hk[c]["stock_id"]], [us[t] for t in sorted(us)]
     cninfo = cninfo_entries(active)
     check_entries(list(hk.values()) + sec + cninfo)
