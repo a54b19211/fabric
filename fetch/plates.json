@@ -1,5 +1,5 @@
 {
-"version": "plates.2026-12-02.1",
+"version": "plates.2026-12-02.2",
 "plates": [
 {"watch_id": "ct-drug-trials", "tier": "must", "plate": "全球干预性药物类试验（药物、生物制品、基因治疗、组合产品），不限地点", "since": null, "total_from": "api", "tolerance": 0.005},
 {"watch_id": "fda-crl", "tier": "must", "plate": "FDA 完整回应函全部", "since": null, "total_from": "site", "tolerance": 0},
@@ -35,6 +35,7 @@
 {"watch_id": "nmpa-zypzbh", "tier": "must", "plate": "中药品种保护受理公示", "since": "2014-01-01", "total_from": "pages", "tolerance": 0.01},
 {"watch_id": "hkex", "tier": "should", "plate": "上市药企名单上每家公司的全部公告", "since": "2024-01-01", "total_from": "site", "tolerance": 0},
 {"watch_id": "hkex-reports", "tier": "should", "plate": "同上，年报、中期报告", "since": "2025-01-01", "total_from": "site", "tolerance": 0},
+{"watch_id": "cninfo", "tier": "should", "plate": "名单上沪深 A 股药企的全部公告", "since": "2024-01-01", "total_from": "site", "tolerance": 0},
 {"watch_id": "sec-8k", "tier": "should", "plate": "名单上美股公司的临时公告（8-K、6-K，含修订件）", "since": "2024-01-01", "total_from": "api", "tolerance": 0},
 {"watch_id": "sec-filings", "tier": "should", "plate": "名单上美股公司的 10-K、10-Q、20-F", "since": "2025-01-01", "total_from": "api", "tolerance": 0},
 {"watch_id": "cde-news", "tier": "may", "plate": "CDE 政务新闻，只读最新", "since": null, "total_from": "none", "tolerance": 0},

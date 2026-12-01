@@ -183,7 +183,20 @@ class _Resends:
 
 def get(url, params=None, *, client=None, headers=None, cap=8 * 1024 * 1024, timeout=20.0, tries=None,
         deadline=None, retry_5xx=False, retry_delays=None) -> httpx.Response:
-    """GET url。每次发之前等限速；超时或 429（retry_5xx 时还有 5xx）最多发 tries 次（默认 1 + APP.TASK_RETRIES），之后先等
+    """GET url。限速、重发、状态码计数都在 _request 里，post_form 走同一条路。见 _request。"""
+    return _request("GET", url, params, None, client=client, headers=headers, cap=cap, timeout=timeout, tries=tries,
+                    deadline=deadline, retry_5xx=retry_5xx, retry_delays=retry_delays)
+
+
+def post_form(url, data, *, client=None, headers=None, cap=8 * 1024 * 1024, timeout=20.0, tries=None,
+              deadline=None, retry_5xx=False) -> httpx.Response:
+    """POST 表单（application/x-www-form-urlencoded）。和 get 同一个限速门、同一份请求和状态码计数、同样的超时和 429 重发（M50：巨潮的公告列表接口是 POST）。"""
+    return _request("POST", url, None, data, client=client, headers=headers, cap=cap, timeout=timeout, tries=tries,
+                    deadline=deadline, retry_5xx=retry_5xx, retry_delays=None)
+
+
+def _request(method, url, params, data, *, client, headers, cap, timeout, tries, deadline, retry_5xx, retry_delays) -> httpx.Response:
+    """发 url。每次发之前等限速；超时或 429（retry_5xx 时还有 5xx）最多发 tries 次（默认 1 + APP.TASK_RETRIES），之后先等
     APP.TASK_RETRY_DELAY 秒（每次翻倍）。deadline（time.monotonic() 的值）到了就不再发，抛 Stop("deadline")；
     429 之后等不到下一次了，就把这个 429 交回去。响应超过 cap 字节抛 ValueError("response_too_large")。
     client 不给就临时开一个（跟随重定向）。
@@ -213,7 +226,7 @@ def get(url, params=None, *, client=None, headers=None, cap=8 * 1024 * 1024, tim
                 raise Stop(DAILY_QUOTA)
             SENT["requests"] += 1
             try:
-                response = _read(client, url, params, headers, cap, timeout)
+                response = _read(client, url, params, headers, cap, timeout, method, data)
             except httpx.TimeoutException:
                 note_error()
                 wait = resends.after_timeout()
@@ -233,10 +246,10 @@ def get(url, params=None, *, client=None, headers=None, cap=8 * 1024 * 1024, tim
             client.close()
 
 
-def _read(client, url, params, headers, cap, timeout) -> httpx.Response:
+def _read(client, url, params, headers, cap, timeout, method="GET", data=None) -> httpx.Response:
     """发一次，边读边数字节，超过 cap 就放弃。读到的是解压后的正文，所以交回的响应去掉 content-encoding。"""
     body = bytearray()
-    with client.stream("GET", url, params=params, headers=headers, timeout=timeout) as response:
+    with client.stream(method, url, params=params, data=data, headers=headers, timeout=timeout) as response:
         declared = response.headers.get("content-length", "")
         if declared.isdigit() and int(declared) > cap:
             note_status(response.status_code)  # 拿到了响应，只是太大不要

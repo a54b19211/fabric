@@ -23,7 +23,8 @@ from __future__ import annotations
 import re
 
 # v3（2026-11-16）：加 EU CT 号；同一编号在正文里出现多次只出一条。已洗过的版本用 ops/backfill_identifiers.py 补
-PROCESSOR_VERSION = "datafabric.identifiers.v4"
+# v5（2026-12）：加公告编号 announcement_no（A 股公告开头的“公告编号：临2024-032”，M50）
+PROCESSOR_VERSION = "datafabric.identifiers.v5"
 
 # 编号两侧不能紧挨 ASCII 字母数字：XNCT012345678、NCT012345678（9 位）都不是 NCT
 _L = r"(?<![A-Za-z0-9])"
@@ -240,6 +241,17 @@ def _regulatory_hits(folded: str):
             yield "cde_acceptance", m.group(1).upper(), m.start(), m.end()
 
 
+# A 股公告开头的“公告编号：2024-065”“公告编号：临2024-032”；只看开头 600 字（正文里提到别的公告的编号不算）
+_ANNOUNCEMENT_NO = re.compile(r"公告编号\s*[:：]\s*(临?\s*[0-9]{4}\s*[-－—–]\s*[0-9]{1,4})(?![0-9])")
+_ANNOUNCEMENT_HEAD = 600
+
+
+def _announcement_hits(folded: str):
+    for m in _ANNOUNCEMENT_NO.finditer(folded[:_ANNOUNCEMENT_HEAD]):
+        value = re.sub(r"\s+", "", m.group(1))
+        yield "announcement_no", re.sub(r"[－—–]", "-", value), m.start(), m.end()
+
+
 def _stock_hits(folded: str):
     for m in _STOCK_SUFFIX.finditer(folded):
         value = _a_share(m.group(1), m.group(2))
@@ -266,6 +278,7 @@ def _scan(text: str):
     found.extend(_doi_hits(text, folded))
     found.extend(_regulatory_hits(folded))
     found.extend(_stock_hits(folded))
+    found.extend(_announcement_hits(folded))
 
     # 同一位置只出一个：按起点、长度从长到短排，与已保留结果重叠的丢掉。
     # 典型是 DOI 后缀里嵌着 NCT 之类——那是 DOI 的一部分，不另算一个引用

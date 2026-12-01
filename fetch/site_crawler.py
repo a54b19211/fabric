@@ -234,6 +234,7 @@ def _record(record_id, data) -> ArchiveRecord:
     )
 
 
+STOP_AT_ONCE = frozenset({"cninfo"})  # 附件回了网页、或被拒绝（403、412）就立即停这个入口，不等连续三次（M50-R7、G11）
 ATTACHMENT_REFUSED_AFTER = 3  # 同一次读取里，同一个站的附件连续这么多次被站点拒绝（403、412），就停这个入口并报（M44）
 
 
@@ -393,6 +394,15 @@ class _Reader:
         self.api_url, self.api_row = next_url, 0
         self.budget.need_record()
 
+    def _refused_limit(self) -> int:
+        """同一个站的附件连续被拒绝几次就停这个入口：默认三次；STOP_AT_ONCE 里的站（巨潮）一次就停。"""
+        return 1 if self.site in STOP_AT_ONCE else ATTACHMENT_REFUSED_AFTER
+
+    def _stop_on_web_page(self, status, entry) -> None:
+        """附件地址回的是网页：STOP_AT_ONCE 里的站（巨潮，疑似验证页）立即停，别的站记缺口、接着读。"""
+        if status == "not_a_file" and self.site in STOP_AT_ONCE:
+            raise FabricError("site_refused", f"{self.site} 的附件地址回的不是文件而是网页，疑似验证页；{entry['url']}")
+
     def attachment(self, link, parent_id, cookies, discovered, parent=None):
         """下载一个附件；返回父页面附件清单里的一项，成功时同时加一条附件版本。额度用完抛 transport.Stop。
         parent：所属页面的标题、发布日期、文号（_parent_context），写进附件原件：附件记录继承所属公告的日期，
@@ -411,6 +421,7 @@ class _Reader:
         except ValueError as exc:
             status = {"response_too_large": "too_large", "html_page_not_a_file": "not_a_file"}.get(
                 str(exc), "download_failed")
+            self._stop_on_web_page(status, entry)
             self.refused_in_a_row = 0
             entry.update(status=status, error=str(exc)[:80])
             self.coverage.append({"parent_record_id": parent_id, **entry})
@@ -420,8 +431,8 @@ class _Reader:
             self.refused_in_a_row = self.refused_in_a_row + 1 if code else 0
             entry.update(status="download_failed", error=f"site_refused_{code}" if code else type(exc).__name__)
             self.coverage.append({"parent_record_id": parent_id, **entry})
-            if self.refused_in_a_row >= ATTACHMENT_REFUSED_AFTER:  # 单个被拒可能是死链；连着三次就是对方不让下：停这个入口（M44）
-                raise FabricError("site_refused", f"{self.site} 的附件连续 {ATTACHMENT_REFUSED_AFTER} 次被站点拒绝（HTTP {code}）；最近一个 {entry['url']}") from None
+            if self.refused_in_a_row >= self._refused_limit():  # 单个被拒可能是死链；连着三次就是对方不让下：停这个入口（M44）
+                raise FabricError("site_refused", f"{self.site} 的附件连续 {self.refused_in_a_row} 次被站点拒绝（HTTP {code}）；最近一个 {entry['url']}") from None
             return entry
         self.refused_in_a_row = 0
         entry.update(sha256=sha, size=size)
@@ -635,9 +646,15 @@ def _site_results(reader, query, resume_at=0):
         api = {**profile.get("api", {}), "proxy": site_proxy(reader.site), "daily": bool(reader.request.known_stop)}
         # 续读时前 resume_at 条是重放、读取方会丢掉：拉取函数可以只给占位、不读详情页（roche）
         api["resume_at"] = 0 if profile.get("by_group") else resume_at  # 分组读取不重放
+        # 分组读取：续读位置所在那一组里，前 resume_at 条上一段读过了、读取方会丢掉。拉取函数可以直接跳到那一页，前面的行只给 None
+        # 占位（占一个位置、不出记录），不用把这一家从第 1 页重翻一遍（巨潮，M50）
+        api["group_resume_at"] = resume_at if profile.get("by_group") else 0
         if profile.get("api_resume") == "link":  # 接口响应头 Link 给下一页的地址：续读直接取记下的那一页（fetch.extractors.fda）
             api.update(resume_url=reader.resume.get("nx"), progress=reader.api_progress, gate=reader.gate)
         for raw in fetch(api, reader.group) if profile.get("by_group") else fetch(api):
+            if raw is None:  # 占位：这一行上一段读过了，拉取函数没有再去取；只占一个位置
+                yield None, None
+                continue
             if isinstance(raw, GroupInfo):  # 这一组站上有几条：记进回执，不出记录、不占位置
                 reader.note_group(raw)
                 continue

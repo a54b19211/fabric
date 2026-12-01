@@ -86,6 +86,8 @@ _SITE_MODES: tuple[ReadMode, ...] = ("ids", "list_pages")
 # 授权书的条件（间隔、时段、每天上限）到手以后改这里：间隔只许加大；时段在 ops/recollect.py 的 WINDOWS 里登记；
 # 每天上限要另写计数（照 fetch/rate.py 里 openFDA 的做法）。
 HKEX_INTERVAL = 2.0
+# 巨潮（M50）：列表、股票清单、PDF 在同一个限速组（cninfo.com.cn）里，一个门、不并发，间隔 5 秒（比卡里的“列表 3 秒、PDF 5 秒”保守）
+CNINFO_INTERVAL = 5.0
 
 
 def _site(source_id, name, *, evidence, group, coverage, interval=2.0, incremental=_NEWEST_FIRST,
@@ -212,7 +214,11 @@ SPECS: tuple[CollectionSpec, ...] = (
     _site("hkex_reports", "港交所披露易·定期报告", evidence=("corporate_filing",), group="hkexnews.hk",
           coverage={"metadata": "公告列表接口", "fulltext": "报告 PDF（附件）"}, incremental=_BY_GROUP, backfill=True,
           interval=HKEX_INTERVAL),
-    _declared("cninfo", "巨潮资讯（沪深北公告与财报）", ("corporate_filing",), "cninfo.com.cn", 2.0),
+    # query=records；沪深 A 股公告（名单上的药企），一家公司一组，PDF 作附件。列表、股票清单、PDF 共用一个 5 秒的限速门（M50）；
+    # 回填只在北京 22:00–次日 07:00（ops/recollect.py 的 WINDOWS）。外站：不并发，被拒绝立即停
+    _site("cninfo", "巨潮资讯（沪深 A 股公告）", evidence=("corporate_filing",), group="cninfo.com.cn",
+          coverage={"metadata": "公告列表接口", "fulltext": "公告 PDF（附件）"}, incremental=_BY_GROUP, backfill=True,
+          interval=CNINFO_INTERVAL),
     # openRxiv 官方接口（api.biorxiv.org），两个站一个读法；只存标题和摘要
     _site("biorxiv", "bioRxiv", evidence=("preprint",), group="biorxiv.org", interval=1.0,
           coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}),
@@ -403,6 +409,7 @@ WATCHES = (
     _watch("rss-press", "rss_press", records=50, cadence=6 * _H),
     _watch("hkex", "hkex"),
     _watch("hkex-reports", "hkex_reports", records=50),
+    _watch("cninfo", "cninfo", records=60, seconds=120),
     _watch("sec-filings", "sec_filings", records=30),
     _watch("sec-8k", "sec_8k", records=30, cadence=12 * _H),
     _watch("biorxiv", "biorxiv", cadence=12 * _H),

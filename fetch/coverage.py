@@ -19,6 +19,7 @@ from loguru import logger
 
 from fetch import deadlinks, plates, reconcile, source_refresh, sources, transport
 from store import records
+from store.record_models import FabricError
 from store.timestamps import parse_timestamp
 
 VERDICTS = ("off", "failed", "not_read", "unknown", "ok", "short")
@@ -94,7 +95,13 @@ def with_groups(conn, watch, plate, state, row) -> dict:
         return row
     bottom = state.get("bottom_reached_at")
     groups, unread = group_counts.receipts(conn, source, watch.request.query, parse_timestamp(bottom)) if bottom else ({}, {})
-    rows = group_counts.build_rows(source, group_counts.companies_for(source), groups, unread, group_counts.stored_by_group(conn, source))
+    try:
+        companies = group_counts.companies_for(source)
+    except FabricError as exc:  # 巨潮没有名单就不读（没有退路）：这一行照原样（没读过），不让整张对账表打不出来
+        if exc.code != "listed_missing":
+            raise
+        return row
+    rows = group_counts.build_rows(source, companies, groups, unread, group_counts.stored_by_group(conn, source))
     total = group_counts.totals(rows)
     known = any(item["site_total"] is not None for item in rows)
     site_total, gap = (total["site_total"], total["gap_abs"]) if known else (None, None)

@@ -52,7 +52,7 @@ SITE_REFUSED_EXIT = 4  # 站点拒绝（403、412、验证页）：停，报项�
 LIST_CHANGED_EXIT = 2
 # 回填的时段：{来源编号: (开始整点, 结束整点)}，北京时间，跨午夜的开始比结束大。窗口外不读，已读到的位置记在状态里，下次接着读。
 # 港交所：授权书的时段条件到手以后在这里登记；巨潮（M50）：22 点到次日 7 点。
-WINDOWS: dict[str, tuple[int, int]] = {}
+WINDOWS: dict[str, tuple[int, int]] = {"cninfo": (22, 7)}
 WINDOW_TZ = "Asia/Shanghai"
 
 

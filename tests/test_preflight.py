@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_ENV = Path.home() / ".config" / "datafabric-publication" / "runtime.env"
 PROXY_NAMES = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]
 GLOBAL_PROXY = "http://127.0.0.1:7890"
-SERVICE_NO_PROXY = "localhost,127.0.0.1,::1,.gov.cn,.org.cn,.phirda.com"
+SERVICE_NO_PROXY = "localhost,127.0.0.1,::1,.gov.cn,.org.cn,.com.cn,.phirda.com"
 needs_service_env = pytest.mark.skipif(
     not (RUNTIME_ENV.is_file() and (ROOT / ".venv/bin/python").exists()), reason="needs the service env file and the .venv")
 

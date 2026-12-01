@@ -42,7 +42,7 @@ PARSING = {"pending", "processing", "finalizing"}
 PARSE_ENDED = {"completed", "failed", "cancelled"}
 MAX_TARGETS = 32  # 索引目标（来源 → 知识库）的个数上限：十个知识库、二十几个来源
 # 这些来源的记录本身只是列表里的一行（标题、日期、文件链接），内容全在附件 PDF 里：只有附件的正文进知识库
-LIST_ROW_SOURCES = frozenset({"hkex", "hkex_reports", "cde_xxgk", "cde_gs"})
+LIST_ROW_SOURCES = frozenset({"hkex", "hkex_reports", "cninfo", "cde_xxgk", "cde_gs"})
 
 
 class IndexTarget(Model):

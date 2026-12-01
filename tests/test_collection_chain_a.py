@@ -35,6 +35,7 @@ STOP_AT_KNOWN = {
     # 2026-11-17 接通：预印本、SEC filing（一家公司一组）、港交所定期报告（一家公司一组）、RSS 新闻稿、EMA 新闻
     "biorxiv", "medrxiv", "arxiv", "sec_filings", "sec_8k", "hkex_reports", "rss_press", "ema",
     "cde_ctr",  # M56：登记平台，列表从新到旧，默认关闭
+    "cninfo",  # M50：巨潮 A 股公告，一家公司一组
 }
 
 
@@ -49,19 +50,19 @@ def test_watchable_set_is_the_earlier_five_and_the_newest_first_lists():
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.kind == "stop_at_known"} == STOP_AT_KNOWN
     assert catalog.spec("fda_crl").incremental.kind == "full_reread"  # 成批公布的旧信会排在读过的新信后面：整份重读
     assert {s for s in catalog.WATCHABLE if catalog.spec(s).incremental.by_group} == {
-        "hkex", "nccn", "hkex_reports", "sec_filings", "sec_8k"}
+        "hkex", "nccn", "hkex_reports", "sec_filings", "sec_8k", "cninfo"}
     assert "local_files" in catalog.FETCHABLE and "local_files" not in catalog.WATCHABLE
 
 
 def test_blocked_and_declared_sources_are_visible_gaps_not_fetchable():
     gaps = {g["source_id"]: g for g in catalog.gaps()}
-    for source in ("cninfo", "patents", "purple_book"):
+    for source in ("patents", "purple_book"):
         assert source in gaps and source not in catalog.FETCHABLE
     # 站点插件采集的来源：可按需读取，但不进固定刷新、标为未经本系统实测
     for source in catalog.SITE_SOURCES:
         assert source in catalog.FETCHABLE and source not in gaps and not catalog.spec(source).verified
     with pytest.raises(ValueError):
-        FetchRequest.model_validate({"source_id": "cninfo", "query": "x"})
+        FetchRequest.model_validate({"source_id": "patents", "query": "x"})
 
 
 def test_every_spec_declares_rate_group():
@@ -454,7 +455,7 @@ def test_the_catalog_watches_are_valid_and_each_names_a_real_list_entry(monkeypa
 
     monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
     found = watches()  # 配置的全部计划，不分档（调度只读 DATAFABRIC_TIERS 里的档：scheduled_watches）
-    assert len(found) == len(catalog.WATCHES) == 66
+    assert len(found) == len(catalog.WATCHES) == 67
     for item in found:
         profile = SITE_PROFILES.get(item.request.source_id)
         if profile is not None:
