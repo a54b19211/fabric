@@ -38,7 +38,7 @@ def test_the_plates_file_and_the_watches_match_one_to_one():
     found = plates.lint()
     assert found["watches"] == found["in_plates"] == len(catalog.WATCHES) == 61
     assert found["missing"] == [] and found["extra"] == [] and found["tiers"] == TIER_COUNTS
-    assert plates.load()["version"] == "plates.2026-12-01.2"
+    assert plates.load()["version"] == "plates.2026-12-02.1"
 
 
 def test_the_twelve_new_cde_watches_read_the_year_entries_and_the_two_lists():
@@ -61,7 +61,7 @@ def test_every_plate_has_a_valid_shape_and_off_ones_carry_no_numbers():
         else:
             assert item["total_from"] in plates.TOTAL_FROM and item["tolerance"] is not None
     by_id = plates.by_watch()
-    assert by_id["cde-xxgk-1"]["since"] == "2026-01-01" and by_id["cde-xxgk-1-2016"]["since"] == "2016-01-01"
+    assert by_id["cde-xxgk-1"]["since"] == "current_year" and by_id["cde-xxgk-1-2016"]["since"] == "2016-01-01"
     assert by_id["fda-crl"]["total_from"] == "site" and by_id["ct-drug-trials"]["tolerance"] == 0.005
     assert by_id["nmpa-ggtg"]["total_from"] == "pages" and by_id["cde-zdyz"]["tolerance"] == 5
 
@@ -247,7 +247,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
-    assert total == {"plates": "plates.2026-12-01.2", "watches": 61, "must_ok": 1, "must_total": 32,
+    assert total == {"plates": "plates.2026-12-02.1", "watches": 61, "must_ok": 1, "must_total": 32,
                      "by_verdict": {"off": 3, "failed": 0, "not_read": 57, "unknown": 0, "ok": 1, "short": 0}}
     assert fake_table == []  # no official count asked for
 

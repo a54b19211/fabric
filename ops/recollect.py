@@ -113,7 +113,7 @@ def make_due(key: str) -> None:
     from store import records
 
     with records.fabric_engine().begin() as conn:
-        conn.execute(text("UPDATE fabric_source_watches SET state = state - 'next_check_at' WHERE watch_key = :k"),
+        conn.execute(text("UPDATE fabric_source_watches SET state = state - 'next_check_at' - 'site_refused' WHERE watch_key = :k"),
                      {"k": key})
 
 

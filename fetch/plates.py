@@ -7,20 +7,48 @@
   - enabled_tiers()：调度要读的档位，环境变量 DATAFABRIC_TIERS（逗号分隔，默认 must）
   - is_scheduled(item, tiers)：这一项会不会被调度：档位在 tiers 里，或清单里单独写了 "open": true；off 档任何时候都不读
   - open_watches()：清单里单独打开（"open": true）的入口名单（off 档的不算）
-  - lint()：清单和 fetch/catalog.py · WATCHES 一一对应吗（ops/coverage.py --lint）
+  - lint()：清单和 fetch/catalog.py · WATCHES 一一对应吗，受理往年的入口连不连得上去年（missing_years）（ops/coverage.py --lint）
+  - since_of(item)：起点日期，"current_year" 现算成当年 1 月 1 日
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 PATH = Path(__file__).with_name("plates.json")
 TIERS = ("must", "should", "may", "off")  # 必采、公告档、可采、不采
 TOTAL_FROM = ("site", "api", "pages", "none")  # 页面自己报总数、官方接口能数、只能翻到底数行数、没有总数
 DEFAULT_TIERS = "must"
+YEAR_ENTRY = re.compile(r"^cde-xxgk-1-(\d{4})$")  # 受理往年的入口
+FIRST_YEAR = 2016
+
+
+def today() -> date:
+    """北京时间的今天；测试把它换成固定日期。"""
+    return datetime.now(ZoneInfo("Asia/Shanghai")).date()
+
+
+def since_of(item: dict, on: date | None = None) -> str | None:
+    """清单一项的起点日期。"current_year" 的意思是当年 1 月 1 日，用的时候现算（M44-R6）。"""
+    value = item.get("since")
+    return f"{(on or today()).year}-01-01" if value == "current_year" else value
+
+
+def missing_years(on: date | None = None) -> list[int]:
+    """受理往年的入口要从 2016 连到去年：计划（fetch/catalog.py · WATCHES）和清单里任一边缺哪一年，就列哪一年。"""
+    from fetch.catalog import WATCHES
+
+    last = (on or today()).year - 1
+    wanted = set(range(FIRST_YEAR, last + 1))
+    in_watches = {int(m.group(1)) for w in WATCHES if (m := YEAR_ENTRY.match(w["id"]))}
+    in_plates = {int(m.group(1)) for item in load()["plates"] if (m := YEAR_ENTRY.match(item["watch_id"]))}
+    return sorted((wanted - in_watches) | (wanted - in_plates))
 
 
 def load() -> dict:
@@ -73,5 +101,6 @@ def lint() -> dict:
         "extra": sorted(set(listed) - set(watch_ids)),
         "tiers": dict(Counter(item["tier"] for item in load()["plates"])),
         "open": open_watches(),
+        "missing_years": missing_years(),
         "scheduled": sum(is_scheduled(by_watch()[watch_id], enabled_tiers()) for watch_id in watch_ids if watch_id in by_watch()),
     }

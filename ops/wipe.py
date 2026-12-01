@@ -19,6 +19,7 @@ wipe 先核、再清，核不过一条都不动：
   3. 清：库里除"来源开关表、迁移账本"以外的全部表（版本、各派生表、附件关联、运行记录、计划状态、索引待办……）一条 TRUNCATE，
      一个事务，序号从头排；11-26 手工建的 ct_stage、ct_recs 两张临时表删掉（它们的属主是 postgres，应用账号删不了时，
      由本程序经 sudo -u postgres 删这两张固定名字的表）。原件文件目录不动。
+一起清：fabric_coverage_daily（M44 每日对账表，清库后历史没有意义；wipe_tables 取「除保留表以外全部」，不用另列）。
 不清：fabric_sources（来源开关）、fabric_source_switch_log（开关记录）、fabric_source_lifecycle（只追加的来源生命周期，触发器本来也不许清）、
   fabric_schema_ledger_events（迁移账本）。
 """

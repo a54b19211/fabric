@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily Data-Fabric inventory snapshot (M55), after the collection window
+Description=Daily Data-Fabric inventory snapshot (M55), 06:10 Beijing time, right after the coverage snapshot
 
 # NOT installed and NOT enabled (see datafabric-inventory.service).
 
 [Timer]
-OnCalendar=*-*-* 22:00:00 UTC
+OnCalendar=*-*-* 06:10:00 Asia/Shanghai
 Persistent=true
 Unit=datafabric-inventory.service
 

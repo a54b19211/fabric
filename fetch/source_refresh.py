@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, time, timedelta, timezone
 
 from pydantic import Field, model_validator
@@ -32,6 +33,19 @@ from store.record_models import FabricError, FetchRequest, Model, canonical, sha
 from store.timestamps import parse_timestamp
 
 GIVE_UP_AFTER = 3  # 同一周期连续失败这么多次，放弃这一周期
+SITE_REFUSED = "source_site_refused"  # M44：站点明确拒绝（403、412、验证页）：入口停住（blocked），不自己隔天重试，等人处理
+REFUSED_CODES = ("403", "412")
+REFUSED_TEXT = re.compile(r"HTTP\s*(?:403|412)\b|验证页|site_refused")
+
+
+def site_refused(run) -> bool:
+    """这一段失败的运行是不是被站点明确拒绝：回执里 http_status 出现过 403 或 412，或错误码是 site_refused，或错误原话里有
+    HTTP 403、HTTP 412、验证页。只对已经失败的一段用（M44）；超时、429、5xx 不算，照旧换新任务重读。"""
+    counts = (run.coverage or {}).get("http_status") or {}
+    if any(str(code) in REFUSED_CODES and counts[code] for code in counts):
+        return True
+    error = run.error or {}
+    return bool(REFUSED_TEXT.search(f"{error.get('code') or ''} {error.get('message') or ''}"))
 
 
 class SourceWatch(Model):
@@ -132,6 +146,9 @@ def refresh_once():
             if row is None:  # 另一个派活程序正在走这一步
                 continue
             state, now = dict(row.state), row.now
+            if state.get("site_refused"):  # M44：被站点拒绝停住的入口，调度不再碰；人手动 recollect 才放开（ops/recollect.py make_due）
+                results.append({"watch_id": watch.id, "state": "blocked"})
+                continue
             waiting = state.get("state") in ("idle", "failed", "blocked") and state.get("next_check_at")
             if waiting and parse_timestamp(state["next_check_at"]) > now:
                 continue
@@ -208,6 +225,8 @@ def _step(watch, state, now):
         unread_only = run.coverage.get("stop_reason") == "items_unread"
         if run.state not in ("completed", "partial") or (run.error and not unread_only):
             detail = _run_detail(run)
+            if site_refused(run):
+                raise FabricError(SITE_REFUSED, "站点拒绝（403、412 或验证页），这个入口停住，等人处理", 403)
             raise FabricError("source_watch_failed", "这一段读取失败", 503)
         state.pop("active_run_id")
         _segment_done(watch, state, run.coverage, now)
@@ -317,6 +336,11 @@ def _failed(watch, state, exc, now, detail=None):
     """出错：cadence_seconds 秒后换一个新任务重读这一段。重读时不在已存的上停（retry）：前面几条可能是失败的这次存下的，
     停在它们上面就跳过了后面没存的。连续 GIVE_UP_AFTER 次放弃这一周期：下一周期从检查点重新规划，"遇到已存的就停"的整份读。"""
     state.pop("active_run_id", None)
+    if exc.code == SITE_REFUSED:  # M44：停住，没有下次检查时间，不数放弃；续读位置留着，人手动重采时接着读
+        state.update(state="blocked", site_refused=True, refused_at=now.isoformat(), retry=True,
+                     error={"code": exc.code, "message": exc.message, "detail": detail}, last_failure_at=now.isoformat())
+        state.pop("next_check_at", None)
+        return
     later = now + timedelta(seconds=watch.cadence_seconds)
     # error.detail：这一段失败时底层那次运行的错误码和原话（M37-R5）；不是读取失败（磁盘低水位等）没有底层运行，是 None
     state.update(state="blocked" if exc.status == 403 else "failed",

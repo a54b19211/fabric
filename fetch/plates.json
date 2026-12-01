@@ -1,5 +1,5 @@
 {
-"version": "plates.2026-12-01.2",
+"version": "plates.2026-12-02.1",
 "plates": [
 {"watch_id": "ct-drug-trials", "tier": "must", "plate": "全球干预性药物类试验（药物、生物制品、基因治疗、组合产品），不限地点", "since": null, "total_from": "api", "tolerance": 0.005},
 {"watch_id": "fda-crl", "tier": "must", "plate": "FDA 完整回应函全部", "since": null, "total_from": "site", "tolerance": 0},
@@ -10,7 +10,7 @@
 {"watch_id": "cde-gs-yx-ni", "tier": "must", "plate": "拟优先审评品种公示页签", "since": null, "total_from": "site", "tolerance": 0},
 {"watch_id": "cde-gs-sjbh", "tier": "must", "plate": "药品试验数据保护品种", "since": null, "total_from": "site", "tolerance": 0},
 {"watch_id": "cde-ftjpz", "tier": "must", "plate": "附条件批准上市品种", "since": null, "total_from": "site", "tolerance": 0},
-{"watch_id": "cde-xxgk-1", "tier": "must", "plate": "受理品种，当年", "since": "2026-01-01", "total_from": "site", "tolerance": 0},
+{"watch_id": "cde-xxgk-1", "tier": "must", "plate": "受理品种，当年", "since": "current_year", "total_from": "site", "tolerance": 0},
 {"watch_id": "cde-xxgk-1-2016", "tier": "must", "plate": "受理品种，该年度", "since": "2016-01-01", "total_from": "site", "tolerance": 0},
 {"watch_id": "cde-xxgk-1-2017", "tier": "must", "plate": "受理品种，该年度", "since": "2017-01-01", "total_from": "site", "tolerance": 0},
 {"watch_id": "cde-xxgk-1-2018", "tier": "must", "plate": "受理品种，该年度", "since": "2018-01-01", "total_from": "site", "tolerance": 0},

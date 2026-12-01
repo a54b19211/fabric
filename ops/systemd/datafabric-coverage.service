@@ -1,0 +1,17 @@
+[Unit]
+Description=Data-Fabric daily coverage snapshot (M44): lint, then fabric_coverage_daily, with the two official counts
+After=network.target
+
+# NOT installed and NOT enabled. Order of the day (Beijing time): 06:05 this unit, 06:10 datafabric-inventory, 06:30 atlas-daily, 07:30 radar.
+# Waits (at most until 07:00 Beijing) for collection that is still reading, then writes anyway and marks those watches.
+# Environment (runtime.env): DATAFABRIC_DATABASE_URL. Paths: this host's checkout and venv.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/fabric
+EnvironmentFile=%h/.config/datafabric-publication/runtime.env
+Environment=PYTHONUNBUFFERED=1
+Environment=FABRIC_DB=fabric
+ExecStart=/data/projects/fabric/.venv/bin/python ops/coverage.py --snapshot --official
+TimeoutStartSec=5400
+UMask=0077

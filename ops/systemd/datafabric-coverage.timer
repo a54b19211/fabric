@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Data-Fabric coverage snapshot (M44), 06:05 Beijing time
+
+# NOT installed and NOT enabled (see datafabric-coverage.service).
+
+[Timer]
+OnCalendar=*-*-* 06:05:00 Asia/Shanghai
+Persistent=true
+Unit=datafabric-coverage.service
+
+[Install]
+WantedBy=timers.target
