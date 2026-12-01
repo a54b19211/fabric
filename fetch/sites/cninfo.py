@@ -80,7 +80,7 @@ def _org_ids(api: dict, companies: list[dict]) -> dict[str, str]:
     if len(ids) == len(companies):
         return ids
     try:
-        response = transport.get(api["stock_list_url"], headers=HEADERS, timeout=httpx.Timeout(30, connect=5), cap=8 * 1024 * 1024)
+        response = transport.get(api["stock_list_url"], headers=HEADERS, timeout=httpx.Timeout(30, connect=5), cap=8 * 1024 * 1024, tries=1)
         _check(response, "股票清单")
         table = {str(item["code"]): item["orgId"] for item in response.json()["stockList"] if item.get("orgId")}
     except FabricError:
@@ -98,7 +98,7 @@ def _page(api: dict, company: dict, org_id: str, number: int, last_day: str) -> 
             "plate": "", "stock": f"{company['code']},{org_id}", "searchkey": "", "secid": "", "category": "", "trade": "",
             "seDate": f"{api['since']}~{last_day}", "sortName": "", "sortType": "", "isHLtitle": "true"}
     try:
-        response = transport.post_form(api["list_url"], form, headers=HEADERS, timeout=httpx.Timeout(30, connect=5))
+        response = transport.post_form(api["list_url"], form, headers=HEADERS, timeout=httpx.Timeout(30, connect=5), tries=1)
         transport.note_list()
         _check(response, f"{who} 第 {number} 页")
         body = response.json()
