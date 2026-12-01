@@ -7,6 +7,6 @@ CONFIG = {
     "name": "medRxiv",
     "source_type": "api",
     "url_pattern": "medrxiv.org",
-    "api": {"server": "medrxiv", "days": 14},
+    "api": {"server": "medrxiv", "days": 14, "cache_seconds": 4 * 3600},
     "api_fetcher": iter_openrxiv,
 }
