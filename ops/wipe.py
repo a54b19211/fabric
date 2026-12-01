@@ -47,7 +47,8 @@ FIRST_SEEN = "first_seen.csv.gz"
 MANIFEST = "manifest.json"
 PROD_DUMPS = ("fabric.dump", "bioradar.dump", "atlas_objects_claims.dump")
 CHECK_DUMPS = ("fabric.dump",)
-KEEP = ("fabric_sources", "fabric_source_switch_log", "fabric_source_lifecycle", "fabric_schema_ledger_events")
+KEEP = ("fabric_sources", "fabric_source_switch_log", "fabric_source_lifecycle", "fabric_schema_ledger_events",
+        "fabric_registry_history")  # 历史版本取自 AACT 归档，不是采集结果，清库不清
 TEMP_TABLES = ("ct_stage", "ct_recs")  # 11-26 手工建的临时表
 READY_MAX_AGE = timedelta(hours=48)
 READY_NAME = re.compile(r"^ready-(\d{8}-\d{4})(-.+)?\.json$")  # 必采整档没有后缀；--watch、别的档多一段 -<档位或 watch-id>
