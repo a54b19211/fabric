@@ -256,3 +256,34 @@ def test_the_interval_is_random_between_eight_and_fifteen_seconds(monkeypatch, t
     assert picked == [(0, 7.0), (0, 7.0)] and len(slept) == 1 and 10.5 < slept[0] <= 11.0
     rate.wait("other.example", 2.0)  # 不给 spread：老样子，固定间隔，不取随机数
     assert len(picked) == 2
+
+
+# ---- 邮箱、电话不管填在哪一栏都去掉（12-02 产品定）----------------------------------------------------------
+
+
+def test_emails_and_phones_are_removed_wherever_they_sit_and_names_and_organisations_stay():
+    page = ("# 某试验\n\n**登记号**: CTR20240001\n\n**职称**: 主任医师 test@example.invalid\n\n"
+            "**研究者姓名**: 测试研究者\n\n**单位名称**: 测试医院\n\n**试验方案编号**: 2024-0123\n\n"
+            "**备注**: 联系 010-00000000转12 或 13800000000 或 (021)00000000 或 400-000-0000。\n\n"
+            "| 药物 | 联系 |\n| --- | --- |\n| 测试药 | test@example.invalid |\n")
+    got = ct.clean_markdown(page, source_id="cde_ctr")
+    body = got["text"]
+    for gone in ("@", "010-00000000", "13800000000", "(021)", "400-000-0000"):
+        assert gone not in body
+    for kept in ("CTR20240001", "主任医师", "测试研究者", "测试医院", "2024-0123", "测试药"):
+        assert kept in body
+    assert "excluded_by_rule:" + ct.CONTACT_RULE in got["warnings"]
+    for seg in got["segments"]:  # 每段仍是原文里的连续区间
+        src = seg["source"]
+        assert page[src["start"]:src["end"]].strip() and src["end"] <= len(page)
+
+
+def test_a_follow_up_contact_sentence_in_the_protocol_is_not_contact_information():
+    page = "# 某试验\n\n**试验目的**: 受试者须留一名随访联系人，由研究者在入组时登记；登记号 CTR20240002，第 2024-05-01 次访视。\n"
+    assert ct.clean_markdown(page, source_id="cde_ctr")["text"].endswith("次访视。")
+    assert ct.clean_markdown(page, source_id="cde_ctr")["warnings"] == []
+
+
+def test_other_sources_keep_their_emails():
+    page = "# 公告\n\n咨询邮箱 test@example.invalid\n"
+    assert "test@example.invalid" in ct.clean_markdown(page, source_id="nmpa")["text"]

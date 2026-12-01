@@ -60,13 +60,23 @@ WHERE NOT EXISTS (SELECT 1 FROM derived_clean_text WHERE version_id=:v AND proce
                   AND created_at >= CAST(:before AS timestamptz))
 """
 TOTALS = ("candidates", "rewritten", "unchanged", "skipped_attachment", "skipped_missing", "skipped_empty",
-          "contact_before", "contact_after", "id_offsets_changed", "profile_route_changed", "index_enqueued")
+          "contact_before", "contact_after", "email_before", "email_after", "phone_before", "phone_after",
+          "id_offsets_changed", "profile_route_changed", "index_enqueued")
+# 登记平台正文里的邮箱、电话（和清洗规则同一个正则）：数“有邮箱的版本”“有电话的版本”，不打印值
+VALUE_PATTERNS = {"cde_ctr": clean_text._CTR_VALUE}
 
 
 def contact_lines(source_id, body):
     """正文里有几行是联系人行（清洗规则要删的那种）。"""
     pattern = CONTACT_PATTERNS.get(source_id)
     return sum(1 for line in (body or "").splitlines() if pattern and pattern.match(line.strip()))
+
+
+def contact_values(source_id, body):
+    """正文里有邮箱的话 (1, _)，有电话的话 (_, 1)：只数有没有，没有登记规则的来源是 (0, 0)。"""
+    pattern = VALUE_PATTERNS.get(source_id)
+    found = [m.group(0) for m in pattern.finditer(body or "")] if pattern else []
+    return int(any("@" in v for v in found)), int(any("@" not in v for v in found))
 
 
 def _id_set(body):
@@ -100,6 +110,10 @@ def _one(row, previous, old_profile, counts, writes, samples):
     before, after = contact_lines(row["source_id"], previous["text"]), contact_lines(row["source_id"], body)
     counts["contact_before"] += bool(before)
     counts["contact_after"] += bool(after)
+    for name, body_of in (("before", previous["text"]), ("after", body)):
+        email, phone = contact_values(row["source_id"], body_of)
+        counts["email_" + name] += email
+        counts["phone_" + name] += phone
     if not body:
         counts["skipped_empty"] += 1  # 重洗出空正文：不拿它顶掉旧的，留给人看
     elif made[0]["sha"] == previous["text_sha256"]:

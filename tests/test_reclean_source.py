@@ -31,3 +31,10 @@ def test_apply_needs_an_explicit_database(monkeypatch):
 def test_dry_run_and_apply_cannot_be_combined():
     with pytest.raises(SystemExit):
         reclean_source.main(["cde_ctr", "--before", "2026-12-01", "--apply", "--dry-run"])
+
+
+def test_emails_and_phones_are_counted_as_versions_not_values():
+    assert reclean_source.contact_values("cde_ctr", "**职称**: 医师 test@example.invalid") == (1, 0)
+    assert reclean_source.contact_values("cde_ctr", "联系 13800000000 与 010-00000000") == (0, 1)
+    assert reclean_source.contact_values("cde_ctr", "CTR20240001 2024-05-01 2024-0123") == (0, 0)
+    assert reclean_source.contact_values("nmpa", "test@example.invalid") == (0, 0)

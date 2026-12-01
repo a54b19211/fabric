@@ -317,6 +317,11 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
                 source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
             contacts += 1
             line = ""  # 和模板行一样：删掉这行，并在此处断段
+        elif source_id == "cde_ctr" and (pieces := _ctr_value_pieces(line, offset)):
+            contacts += 1  # 别的栏里夹着邮箱、电话（研究者“职称”栏填了邮箱）：只去值，人名、单位名留
+            for piece, at in pieces:
+                scanner.feed(piece, at)
+            continue
         scanner.feed(line, offset)
     scanner.flush()  # 没有闭合的 <table> 也照样整块保留到结尾，不丢内容
     blocks, dropped = _apply_templates(scanner.blocks, source_id)
@@ -338,6 +343,31 @@ _CHICTR_CONTACT = re.compile(
 # 各参加机构照留。原件保留
 _CTR_CONTACT = re.compile(
     r"\*\*(?:申请人联系人|联系人姓名|联系人座机|联系人手机号|联系人Email|联系人邮政地址|联系人邮编|电话|Email|邮政地址|邮编)\*\*:")
+
+# 登记平台正文里不管填在哪一栏的邮箱、电话：邮箱，手机号（可带 +86），带区号的座机（010-12345678、(010)12345678，可带分机），400/800 电话。
+# 只去值，人名、单位名、方案里“受试者留随访联系人”这类句子照留；登记号、日期、方案编号（没有这几种形状）不受影响
+_CTR_VALUE = re.compile(
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"
+    r"|(?<![\d-])(?:(?:\+?86[-\s]?)?1[3-9]\d{9}|\(0\d{2,3}\)[-－\s]?\d{7,8}(?:[-转]\d{1,5})?"
+    r"|0\d{2,3}[-－]\d{7,8}(?:[-转]\d{1,5})?|(?:400|800)[-\s]?\d{3}[-\s]?\d{3,4})(?![\d-])")
+_ONLY_LABEL = re.compile(r"\s*(?:\*\*[^*]{1,30}\*\*)?\s*[:：]?\s*|[\s;；,，、。.]*")
+
+
+def _ctr_value_pieces(line, offset):
+    """这一行没有邮箱、电话是 None；否则 [(片, 起点)]：值的位置换成一个空行（和删模板行一样断段），两边的片照留，
+    每一片仍是原文里的连续区间。只剩“**标签**:”或标点的片不要。表格行（| 开头）不断行，只把值去掉。"""
+    spans = [m.span() for m in _CTR_VALUE.finditer(line)]
+    if not spans:
+        return None
+    if line.lstrip().startswith("|"):
+        return [(_CTR_VALUE.sub("", line), offset)]
+    pieces, pos = [], 0
+    for start, end in spans:
+        pieces += [(line[pos:start], offset + pos), ("", offset + start)]
+        pos = end
+    pieces.append((line[pos:], offset + pos))
+    return [("" if _ONLY_LABEL.fullmatch(piece) else piece, at) for piece, at in pieces]
+
 
 # 接口站点把一条记录写成“# 标题”加每个字段一行“**字段名**: 值”（fetch/api_fields.py · _record_to_markdown）。这两个来源
 # 的正文就是这些字段：每个字段写成一节“## 字段名”，值是 JSON 的还原成文字（字符串列表一项一段，对象逐行），空字段不写
