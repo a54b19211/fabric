@@ -7,7 +7,7 @@ DATAFABRIC_MINERU_CLOUD_TOKEN 读，不写进代码或日志。文件会离开�
 官方限制：单文件 ≤200MB、≤200 页；每账号每天 1000 页高优先级额度；提交类接口（单个建任务、批量上传、批量 URL）
 合计每分钟 50 个文件，每用户每天最多 5000 个文件（其中 html ≤100）；查结果接口合计每分钟 1000 次。
 本客户端在本机所有进程之间共用一个限流状态文件（DATAFABRIC_MINERU_STATE，默认
-~/.local/state/datafabric/mineru_cloud.json，flock 加锁）：每分钟最多 50 次提交、每天（北京时间）最多 5000 个、
+~/.local/state/datafabric/mineru_cloud.json，flock 加锁）：每分钟最多 50 次提交、每天（北京时间）最多 4000 个（主人账号额度 5000，留 1000）、
 html 最多 100 个；轮询间隔至少 5 秒。
 
 返回 {"success", "markdown", "error"}；error 带上真实原因（HTTP 状态、MinerU code/msg、state/err_msg，截断，
@@ -34,7 +34,7 @@ BASE = "https://mineru.net"
 MAX_BYTES = 200 * 1024 * 1024
 MAX_PAGES = 200
 PER_MINUTE = 50
-PER_DAY = 5000
+PER_DAY = 4000  # 主人账号每天 5000 份额度，留 1000 份给当天新进来的附件和重试（12-01 产品裁定）
 HTML_PER_DAY = 100
 MIN_POLL_SECONDS = 5
 PAUSE_SECONDS = 600  # 限频、队列满、服务暂不可用：所有进程暂停 10 分钟
