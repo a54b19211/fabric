@@ -48,6 +48,7 @@ def old_cleaned(pg, monkeypatch):
     stale, fresh = ctr_page(PAGE, "rc-stale"), ctr_page(CLEAN_PAGE, "rc-fresh")
     with monkeypatch.context() as old_code:
         old_code.setattr(clean_text, "_CTR_CONTACT", re.compile(r"(?!x)x"))
+        old_code.setattr(clean_text, "_CTR_VALUE", re.compile(r"(?!x)x"))  # 邮箱、电话规则也还没有
         assert clean_stage.process(batch=50)["profiled"] == 2
     return stale, fresh
 
