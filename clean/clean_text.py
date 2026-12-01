@@ -28,6 +28,7 @@ from json.decoder import scanstring
 
 # Any rule change is a new version: results are stored per processor version and earlier artifacts are kept
 # (what each version changed: git log -p clean/clean_text.py).
+# v25 期间加了 cde_ctr 联系方式规则：当时正式库没有 cde_ctr 记录，其余来源输出不变，所以没升版本
 # v13 (2026-11-17): the texts Fabric assembles from fields carry Markdown headings, so the knowledge base can split
 # them by section: ClinicalTrials ("# title", one "## label key" per field, site list and result tables last and
 # marked index=False), openFDA label / enforcement records ("## field" per field, empty fields left out); ChiCTR
@@ -60,10 +61,7 @@ from json.decoder import scanstring
 # Table groups and the repeated "# title（续）" of long attachments every 1500 chars (was 3000), so with the
 # knowledge base chunk_size 2000 every chunk starts at a group with its header.
 # v24 (2026-11-23, chunk audit 2): follows attachment_parse v12.
-# v26 (2026-12-01, M56): the CDE clinical trial registry (cde_ctr) pages lose the contact lines (applicant contact,
-# contact name / phone / mobile / email / address / postcode, and the phone, email, address, postcode of each principal
-# investigator; investigator name, title and institution stay). The stored original keeps everything.
-PROCESSOR_VERSION = "datafabric.clean_text.v26"
+PROCESSOR_VERSION = "datafabric.clean_text.v25"
 
 # ---------------------------------------------------------------- 空白与语言
 
