@@ -1,6 +1,7 @@
 """
 tests/ 共享 fixtures —— 所有 mock，不连接数据库。
 """
+import os
 import sys
 from pathlib import Path
 
@@ -57,3 +58,12 @@ def _own_rate_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("DATAFABRIC_RATE_DIR", str(tmp_path / "rate"))
     monkeypatch.setenv("DATAFABRIC_WATCHES", "[]")  # 测试不用来源目录里的定时刷新计划；要的自己设
 
+
+
+@pytest.fixture(autouse=True)
+def _clean_service_env(monkeypatch):
+    """服务的环境（runtime.env，经 scripts/fabric.sh run 载入）带着 MinerU 模式、云端令牌和代理变量；这些会改变代码的走向，
+    漏进测试就让测试按服务的配置跑、而不是按测试自己的设定。每个测试开始前清掉；要的测试自己 setenv。"""
+    for name in list(os.environ):
+        if name.startswith("DATAFABRIC_MINERU_") or name.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}:
+            monkeypatch.delenv(name, raising=False)
