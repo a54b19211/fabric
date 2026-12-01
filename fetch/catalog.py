@@ -354,7 +354,7 @@ WATCHES = (
     _watch("fda-orangebook", "fda_api_orangebook", seconds=120, cadence=7 * 86400),
     _watch("fda-drugsfda-files", "fda_drugsfda_files", seconds=120, cadence=7 * 86400),
     _watch("fda-orangebook-files", "fda_orangebook_files", seconds=120, cadence=7 * 86400),
-    _watch("ema-medicines", "ema_medicines", seconds=120),
+    _watch("ema-medicines", "ema_medicines", seconds=120, cadence=86400),
     # NMPA 只采药品子栏（fetch/sites/nmpa.py 的 LIST_FILTERS，2026-11-21）：药品频道的列表直接链到 /xxgk/ 正式地址，
     # 原来的 /xxgk/ 混合入口和 /yaopin/ 入口各采一遍，同一篇存两条，器械、化妆品也采进来
     _watch("nmpa-ggtg", "nmpa", "https://www.nmpa.gov.cn/yaopin/ypggtg/index.html", records=30, cadence=6 * _H),
