@@ -1,4 +1,4 @@
--- 徐子雯的五维质量分（clean/quality.py，由 clean/quality_stage.py 写）：一个版本、一个评分器版本一行，只追加。
+-- 五维质量分（clean/quality.py，由 clean/quality_stage.py 写）：一个版本、一个评分器版本一行，只追加。
 -- 评分口径一改就升 scorer_version 写新行，旧行保留（论文按版本引用）。level 只是等级：“隔离”不拦截任何东西。
 CREATE TABLE IF NOT EXISTS derived_quality_scores (
   version_id char(64) NOT NULL,           -- history_versions 的版本号（版本只追加，不设外键，和测量表一样）

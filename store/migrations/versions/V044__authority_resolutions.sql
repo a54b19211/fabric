@@ -1,4 +1,4 @@
--- 徐子雯的编号对齐结果（clean/align.py，由 clean/quality_stage.py 写）：一个版本、一个对齐版本下，每个药名、每个编号字段
+-- 编号对齐结果（clean/align.py，由 clean/quality_stage.py 写）：一个版本、一个对齐版本下，每个药名、每个编号字段
 -- 一行，只追加。列照她对象库的 doc_authority_resolution，改按 version_id 存（固定版本永远对得上同一份原件）；
 -- 她的 source_id（pubchem / chembl / format…）这里叫 authority，免得和数据来源 source_id 混。
 -- 药名行的 sources 存每个候选名、每个权威库各自的结果，离线可以换取舍策略重算，不用再联网。
