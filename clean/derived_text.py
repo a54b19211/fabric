@@ -24,6 +24,17 @@ from fetch.catalog import ATTACHMENT_SOURCES  # noqa: E402  有附件版本的�
 from store.record_models import FabricError
 
 MAX_ATTEMPTS = 3
+
+# 港交所公告 PDF 按类别领（M65，产品 12-02 裁定）：类别写在父公告的 structured.summary（文件类型栏，如“公告及通告 - [內幕消息]”，
+# 一份公告可挂多个标签，标题过长时被网站截断，所以按标签文字找、不按整串比）。顺序：其他来源（药审中心等）的积压先做完 →
+# 年报/中期报告 → 内幕消息、自愿性公告、须予披露的交易；不在这张单里的（翌日披露报表、月报表、股份购回、通函、各类程序性公告……）
+# 不领，不占云端额度。要加减类别只改这里。标签是港交所繁体原文。
+HKEX_SOURCES = ("hkex", "hkex_reports")
+HKEX_TIERS = (
+    ("財務報表/環境、社會及管治資料 - [", ("年報", "中期/半年度報告")),  # 第 1 档：年报、中期报告（ESG 单独报告不在内）
+    ("公告及通告 - [", ("內幕消息", "須予披露的交易", "其他-業務發展最新情況", "其他-營運業績最新情況", "其他-雜項")),  # 第 2 档
+)
+HKEX_NEVER = ("翌日披露報表", "月報表", "(取消", "(此乃錯誤", "(此文件已經作廢")  # 类别以这些开头的一律不领（股份购回报表、月报表、已作废/取消的）
 _SURROGATES = re.compile("[" + chr(0xD800) + "-" + chr(0xDFFF) + "]")
 
 
@@ -40,7 +51,59 @@ def _scrub(value):
 
 
 def _claim(conn, sources, retry_after_seconds, seen):
-    """领一个待解析的附件版本并锁住（这一轮已经做过的 seen 不再领）；没有返回 None。"""
+    """领一个待解析的附件版本并锁住（这一轮已经做过的 seen 不再领）；没有返回 None。
+    先领港交所以外的来源（原来的顺序）；那些都做完了，再按 HKEX_TIERS 的档次领港交所公告。"""
+    others = [s for s in sources if s not in HKEX_SOURCES]
+    row = _claim_plain(conn, others, retry_after_seconds, seen) if others else None
+    if row is not None:
+        return row
+    hk = [s for s in sources if s in HKEX_SOURCES]
+    for tier in range(len(HKEX_TIERS)) if hk else ():
+        row = _claim_hkex(conn, hk, retry_after_seconds, seen, tier)
+        if row is not None:
+            return row
+    return None
+
+
+def hkex_tier_pattern(tier):
+    """第 tier 档（0 起）的类别匹配：前缀 + 任一标签（正则，供 SQL 的 ~ 用）。"""
+    prefix, tags = HKEX_TIERS[tier]
+    return re.escape(prefix) + "[^]]*(" + "|".join(re.escape(t) for t in tags) + ")"
+
+
+def _claim_hkex(conn, sources, retry_after_seconds, seen, tier):
+    """领一份港交所公告 PDF：父公告的类别在这一档的清单里，且不属于 HKEX_NEVER。条件和 _claim_plain 一样。"""
+    return conn.execute(
+        text("""
+          SELECT v.version_id, v.source_id, v.is_demo, v.source_record_id, v.payload->'facts' AS facts
+          FROM fabric_versions v
+          JOIN fabric_attachment_links l ON l.attachment_version_id = v.version_id
+          JOIN fabric_versions p ON p.version_id = l.parent_version_id
+          WHERE v.source_id = ANY(:sources) AND v.payload->'facts'->>'role' = 'attachment'
+            AND (p.payload->'facts'->'structured'->>'summary') ~ :pattern
+            AND (p.payload->'facts'->'structured'->>'summary') !~ :never
+            AND NOT (v.version_id = ANY(:seen))
+            AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
+                            AND (d.status<>'failed' OR d.attempt>=:max_attempts
+                                 OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))
+          ORDER BY v.published_seq
+          LIMIT 1
+          FOR NO KEY UPDATE OF v SKIP LOCKED
+        """),
+        {
+            "pv": attachment_parse.PROCESSOR_VERSION,
+            "sources": list(sources),
+            "pattern": hkex_tier_pattern(tier),
+            "never": "^(" + "|".join(re.escape(n) for n in HKEX_NEVER) + ")",
+            "max_attempts": MAX_ATTEMPTS,
+            "retry_after": retry_after_seconds,
+            "seen": list(seen),
+        },
+    ).mappings().first()
+
+
+def _claim_plain(conn, sources, retry_after_seconds, seen):
+    """原来的领法：来源在 sources 里、按发布顺序。"""
     return conn.execute(
         text("""
           SELECT v.version_id, v.source_id, v.is_demo, v.source_record_id, v.payload->'facts' AS facts
