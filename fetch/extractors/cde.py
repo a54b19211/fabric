@@ -36,7 +36,7 @@ _NO_VALUE = {"", "暂无"}  # 页面脚本：接口没给这一项写“暂无�
 
 def _cell_text(page, page_id: str) -> str:
     els = page.css(f"table.drug-lists td#{page_id}")
-    return els[0].get_all_text(separator="", strip=True) if els else ""
+    return " ".join(els[0].get_all_text(separator="", strip=True).split()) if els else ""  # 页面上老记录的英文名里夹着换行
 
 
 def drug_catalog_fields(page) -> dict:
