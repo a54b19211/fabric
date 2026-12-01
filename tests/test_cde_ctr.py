@@ -11,10 +11,11 @@ import pytest
 from scrapling.parser import Selector
 
 from clean import clean_text as ct
-from fetch import catalog, pagination, rate, site_crawler, transport
+from fetch import catalog, pagination, plates, rate, site_crawler, transport
 from fetch.extractors import cde_ctr
 from fetch.page_parser import route_webpage
 from fetch.site_profiles import SITE_PROFILES
+from fetch.source_refresh import scheduled_watches
 from fetch.sources import read_public
 from store.record_models import FetchRequest
 
@@ -222,9 +223,14 @@ def test_a_detail_page_that_cannot_be_read_is_listed_as_unread_and_the_read_goes
 # ---- 来源目录、间隔 --------------------------------------------------------------------------------------------
 
 
-def test_the_source_is_connected_closed_by_default_and_not_slower_than_the_cde_reads():
+def test_the_source_is_readable_but_not_in_the_default_schedule_and_not_slower_than_the_cde_reads(monkeypatch):
     spec = catalog.spec("cde_ctr")
-    assert spec.fetchable and spec.rate_group == "chinadrugtrials.org.cn" and "cde_ctr" in catalog.DEFAULT_CLOSED
+    assert spec.fetchable and spec.rate_group == "chinadrugtrials.org.cn" and "cde_ctr" not in catalog.DEFAULT_CLOSED  # 可读开关是开的
+    monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
+    monkeypatch.delenv("DATAFABRIC_TIERS", raising=False)
+    assert plates.tier_of("cde-ctr") == "should" and "cde-ctr" not in {w.id for w in scheduled_watches()}  # 定时默认不读
+    monkeypatch.setenv("DATAFABRIC_TIERS", "must,should")
+    assert "cde-ctr" in {w.id for w in scheduled_watches()}
     assert spec.min_interval_seconds == 8.0 and spec.interval_spread == 7.0
     assert spec.min_interval_seconds >= catalog.spec("cde").min_interval_seconds
     watch = next(w for w in catalog.WATCHES if w["id"] == "cde-ctr")

@@ -281,7 +281,7 @@ RETIRED = {
 # 可读开关默认关的来源：NCCN（许可未核实）一定关；本地导入和 SEC 公司概念事实由管理员按需打开。V047 关上的其余来源
 # 2026-11-17 随十个知识库打开（V052）
 # Fierce Pharma 2026-11-20 关掉（主持人批准，V054）：文章页每次 403（Cloudflare 人机验证），不绕过；没有定时计划
-DEFAULT_CLOSED = frozenset({"local_files", "nccn", "sec_companyfacts", "fiercepharma", "cde_ctr"})
+DEFAULT_CLOSED = frozenset({"local_files", "nccn", "sec_companyfacts", "fiercepharma"})
 
 
 def _watch(watch_id, source_id, query="records", *, records=100, pages=1, seconds=120, cadence=86400, lookback=7):
@@ -359,7 +359,8 @@ WATCHES = (
     _watch("cde-zdyz", "cde_zdyz", "https://www.cde.org.cn/zdyz/listpage/9cd8db3b7530c6fa0c86485e563f93c7", records=30),
     _watch("cde-hymlj", "cde_hymlj", "https://www.cde.org.cn/hymlj/listpage/9cd8db3b7530c6fa0c86485e563f93c7", records=30),
     _watch("chictr-list", "chictr", "https://www.chictr.org.cn/searchproj.html", records=30),
-    # 登记平台：默认关闭（DEFAULT_CLOSED），多久读一次和 M44 的定时任务一起定。第一次读用 ops/backfill_source.py cde_ctr
+    # 登记平台：可读（不在 DEFAULT_CLOSED 里），但 should 档默认不进定时（调度只读 must 档），多久读一次和 M44 的定时任务一起定。
+    # 第一次读用 ops/backfill_source.py cde_ctr
     _watch("cde-ctr", "cde_ctr", "https://www.chinadrugtrials.org.cn/clinicaltrials.searchlist.dhtml", records=20,
            seconds=120, cadence=86400, lookback=7),
     _watch("phirda-industry", "phirda_industry", "https://www.phirda.com/news_9.html", records=30, cadence=12 * _H),
