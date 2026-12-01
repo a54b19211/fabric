@@ -29,7 +29,9 @@ CONFIG = {
     "page_sizes": [10, 20, 30, 40, 50],
     # 新闻中心的条目链到 viewInfoCommon，图片新闻链到 /main/newspic/view/（详情页是同一种正文区）；政策法规的条目链到
     # /main/policy/view/…（还有 regulatview、zcjdview），有的条目直接链到药监局、市场监管总局的网站，不是本站页面，不取
+    # 还有一种 /ichWeb/news/getNewsDetail/2/<32 位>/3（ICH 栏目转来的新闻，2026-12-01 工作动态有 3 条）
     "list_item_selector": ("div.news_item a[href*='viewInfoCommon'], div.news_item a[href^='/main/newspic/view/'], "
+                           "div.news_item a[href*='/ichWeb/news/getNewsDetail/'], "
                            "div.news_item a.right_default[href^='/main/policy/']"),
 
     # ── 翻页配置 ──
