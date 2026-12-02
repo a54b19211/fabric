@@ -15,7 +15,11 @@ def test_doc_kind_and_channel():
     assert parse_gate.channel("mineru_cloud") == "mineru_cloud"
 
 
-def test_decide_states():
+def test_decide_states(monkeypatch):
+    # 刹车：产品认可之前，抽检达标的格也暂缓
+    measured = parse_gate.decide("港股定期报告", "mineru_cloud", "parsed")
+    assert measured["status"] == "暂缓" and "产品认可" in measured["reason"]
+    monkeypatch.setitem(parse_gate.BODY_PASS, ("港股定期报告", "mineru_cloud"), "产品认可")
     ok = parse_gate.decide("港股定期报告", "mineru_cloud", "parsed")
     assert ok["status"] == "过门" and ok["tables"] == "未过门"
     assert parse_gate.decide("港股公告", "pypdf_text", "parsed")["status"] == "暂缓"
@@ -37,7 +41,7 @@ def test_mask_tables_keeps_offsets():
 
 def test_apply():
     held = parse_gate.decide("港股公告", "pypdf_text", "parsed")
-    passed = parse_gate.decide("A股定期报告", "pypdf_text", "parsed")
+    passed = {**parse_gate.decide("A股定期报告", "pypdf_text", "parsed"), "status": "过门"}
     body = "正文。\n| a | b |\n| --- | --- |"
     assert parse_gate.apply(None, body) == body  # 不归门管
     assert parse_gate.apply(held, body) is None
@@ -46,7 +50,7 @@ def test_apply():
 
 def test_screen_holds_and_masks(monkeypatch):
     held = parse_gate.decide("港股公告", "pypdf_text", "parsed")
-    passed = parse_gate.decide("A股定期报告", "pypdf_text", "parsed")
+    passed = {**parse_gate.decide("A股定期报告", "pypdf_text", "parsed"), "status": "过门"}
     body = "正文。\n| a | b |\n| --- | --- |"
     result = {"versions": {
         "h": {"state": "processed", "clean": {"text": body, "segments": [], "text_sha256": "x"}, "quality": None},

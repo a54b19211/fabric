@@ -18,17 +18,20 @@ import re
 
 from sqlalchemy import text
 
-RULES_VERSION = "pdfgate.v1-20261203"
+RULES_VERSION = "pdfgate.v2-20261203"
 
 # 解析通道：attachment_parse 的 parse_method（同 sha256 复用的记作原来的方法）
 CHANNELS = {"pypdf_text": "pypdf_text", "mineru_cloud": "云端 MinerU", "mineru": "本地 MinerU"}
 
-# 已抽检、正文过门的格（文种, 通道）：值是依据。表格目前没有一格过门（TABLES_PASS 为空）。
-BODY_PASS = {
-    ("港股定期报告", "mineru_cloud"): "200 句断坏约 0.4%（12-03 第一版）",
-    ("A股定期报告", "pypdf_text"): "200 句断坏 1.0%（12-03 第一版）",
-}
+# 主人 12-03 定的刹车：真实抽检报告（四个硬数）交出、产品认过之前，所有 PDF 文种一律暂缓。
+# 产品认过的格才写进 BODY_PASS（值写依据和认可日期）；表格认过的写进 TABLES_PASS。现在两张都是空的。
+BODY_PASS: dict[tuple[str, str], str] = {}
 TABLES_PASS: dict[tuple[str, str], str] = {}
+# 抽检正文达标、但还没经产品认可的格：照样暂缓，只是原因写明
+BODY_MEASURED_OK = {
+    ("港股定期报告", "mineru_cloud"): "200 句断坏约 0.4%",
+    ("A股定期报告", "pypdf_text"): "200 句断坏 1.0%",
+}
 # 抽检过、没过的格（只用来写明原因；不在 BODY_PASS 里的都暂缓）
 BODY_FAIL = {
     ("指导原则", "pypdf_text"): "断坏约 2.5%", ("港股公告", "mineru_cloud"): "断坏约 3.5%",
@@ -74,6 +77,9 @@ def decide(kind: str, chan: str, parse_status: str | None) -> dict:
     tables = "过门" if cell in TABLES_PASS else "未过门"
     if cell in BODY_PASS:
         return {**base, "status": "过门", "reason": BODY_PASS[cell], "tables": tables}
+    if cell in BODY_MEASURED_OK:
+        return {**base, "status": "暂缓", "tables": tables,
+                "reason": "正文抽检达标（" + BODY_MEASURED_OK[cell] + "），等抽检报告交出、产品认可"}
     why = BODY_FAIL.get(cell, "这一格还没抽检（份数不够或新通道、新文种）")
     return {**base, "status": "暂缓", "reason": "正文没过门：" + why, "tables": tables}
 
