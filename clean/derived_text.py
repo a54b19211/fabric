@@ -201,6 +201,7 @@ def _parse(conn, facts, mode=None):
           FROM derived_clean_text d
           JOIN fabric_versions v ON v.version_id=d.version_id
           WHERE d.processor_version=ANY(:pvs) AND d.status='parsed' AND v.payload->'facts'->>'sha256'=:sha
+            AND d.parse_method NOT LIKE '%pypdf_text%'  -- PDF 门：文字层的结果不复用，重读一遍过乱码和宽表检测
           ORDER BY d.processor_version=:pv DESC, d.created_at LIMIT 1
         """),
         {"pv": attachment_parse.PROCESSOR_VERSION, "sha": facts.get("sha256") or "",

@@ -105,7 +105,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from clean import archive_list
+from clean import archive_list, garble
 
 PROCESSOR_VERSION = "datafabric.attachment_parse.v13"
 # 旧版本的结果不再沿用（v4–v7 改了输出，见模块说明）
@@ -358,14 +358,59 @@ def _pdf_text_layer(path: str) -> dict:
     if not _usable_text_layer([_readable(t) for page, t in zip(pages, plain) if not blank_page(page, t)]):
         return {"success": False, "markdown": "", "error": "no_usable_text_layer"}
     reads = [read_page(page) for page in pages]  # 表格按格读成 Markdown 表格（clean.pdf_text）
+    complex_pages = _complex_table_pages(reads)
+    if complex_pages:  # PDF 门 (b)：宽框线表、无竖线多列数字表不用文字层读，交 MinerU
+        return {"success": False, "markdown": "", "error": "complex_table:" + complex_pages}
     heads = running_heads(reads)  # 每页都有的页眉页脚行
     readings = [render(read, heads) for read in reads]
     texts = join_pages([_readable(text) for text, _ in readings])  # 跨页断开的段落接回去
     blocks = [{"type": "text", "text": t, "page_idx": index} for index, t in enumerate(texts)]
     markdown = "\n\n".join(t for t in texts if t)
     missing = [str(i + 1) for i, (_, lost) in enumerate(readings) if lost]
-    return {"success": True, "markdown": markdown, "content_list": blocks, "error": "",
-            **({"missing_glyph_pages": missing} if missing else {})}
+    if missing:  # PDF 门 (a)：有字没有字码映射（读不出，会缺字或成乱码），文字层不收，交 MinerU
+        return {"success": False, "markdown": "", "error": "missing_glyphs:" + ",".join(missing)}
+    bad = garble.garbled_lines(markdown)
+    if bad:  # PDF 门 (a)：哪怕只有一行（标题、表头、加粗字）乱码也不收
+        return {"success": False, "markdown": "", "error": "garbled_lines:%d" % len(bad)}
+    return {"success": True, "markdown": markdown, "content_list": blocks, "error": ""}
+
+
+def _complex_table_pages(reads) -> str:
+    """不能用文字层读的页，如 "wide_table@3,numeric_table@5"；没有返回空串（规则见 clean.garble.complex_table_page）。"""
+    found = []
+    for index, read in enumerate(reads):
+        columns = [len(t[0]) - 1 for t in read.get("tables") or []]
+        flow = [line[3] for line in read.get("lines") or [] if len(line) > 3 and isinstance(line[3], str)]
+        why = garble.complex_table_page(columns, flow) or _cell_overflow(read)
+        if why:
+            found.append(f"{why}@{index + 1}")
+    return ",".join(found[:10])
+
+
+def _cell_overflow(read) -> str | None:
+    """画线表格里有一段字越过了它所在格子右边的竖线（按字宽估算超出一个字以上）：表头两格糊成一格、"合格 | 70%"
+    糊成一格这类（主人 12-03 坏例④），文字层分不开，记 cell_overflow，交 MinerU。没有竖线的地方（合并格）不算。"""
+    import bisect
+
+    from clean.pdf_text import _inside, _width
+
+    reader = read.get("reader")
+    if reader is None:
+        return None
+    for table in read.get("tables") or []:
+        xs, _, _, vs = table
+        for f in reader.frags:
+            body = (f.get("text") or "").strip()
+            if not body or not _inside(f, table):
+                continue
+            c = bisect.bisect_right(xs, f["x"] + 0.5) - 1
+            if c < 0 or c + 1 >= len(xs):
+                continue
+            edge = xs[c + 1]
+            wall = any(abs(x - edge) <= 2.5 and y0 - 2.5 <= f["y"] <= y1 + 2.5 for x, y0, y1 in vs)
+            if wall and edge < xs[-1] and f["x"] + _width(body, f["size"]) > edge + f["size"]:
+                return "cell_overflow"
+    return None
 
 
 def _pdf_pages(path) -> int:
@@ -458,9 +503,22 @@ def incomplete(answer: dict, text: str, method: str, page_kind, copy) -> str | N
         total = _pdf_pages(copy)
         seen = {b.get("page_idx") for b in blocks if isinstance(b, dict) and b.get("type") not in SKIP_BLOCKS
                 and _block_text(b).strip()}
+        seen |= continued_table_pages(blocks)
         if total and len(seen) < COMPLETE_SHARE * total:
             return f"pages:{len(seen)}/{total}"
     return None
+
+
+def continued_table_pages(blocks) -> set:
+    """跨页表格的续页：MinerU 把跨页表格整张并进第一页那个表格块，续页只留一个空的表格块。这一页之前有带内容的
+    表格块，就算这一页有内容、不当缺页（12-03：21 份 incomplete 缺的 105 页里 104 页是这种）。
+    续页的内容在前一页那张表里，照样过乱码检测和 PDF 门的表格抽检。"""
+    tables = [b for b in blocks if isinstance(b, dict) and b.get("type") == "table"
+              and isinstance(b.get("page_idx"), int)]
+    filled = [b["page_idx"] for b in tables if _block_text(b).strip()]
+    if not filled:
+        return set()
+    return {b["page_idx"] for b in tables if not _block_text(b).strip() and b["page_idx"] > min(filled)}
 
 
 def _jats(path: Path, ext: str) -> dict:
@@ -563,7 +621,7 @@ def _parse_copy(copy, ext):
         result = _parsed(answer, markdown, method, page_kind, ext, [*attempts, *done])
         if missing:  # 有字读不出（没有字码映射）：正文照用，但如实写明哪几页缺字
             result["error"] = "missing_glyphs:" + missing
-        short = incomplete(answer, result["text"], method, page_kind, copy)
+        short = incomplete(answer, result["text"], method, page_kind, copy) or _garbled(result["text"])
         if short is None:
             return result
         attempts.append(method + ":incomplete:" + short)  # 不全：不当成功，换下一个解析器
@@ -574,6 +632,12 @@ def _parse_copy(copy, ext):
         # 扫描件、又不调 MinerU：要 OCR
         return _result("unsupported", method="pypdf_text", error="text_layer_missing", ext=ext, attempts=attempts)
     return _result("failed", method=method, error=error, ext=ext, attempts=attempts)
+
+
+def _garbled(text):
+    """任何解析器的结果里有乱码行（clean.garble）：不当成功（PDF 门 (a)），记 "garbled:行数"，换下一个解析器。"""
+    bad = garble.garbled_lines(text)
+    return "garbled:%d" % len(bad) if bad else None
 
 
 def _parsed(answer, markdown, method, page_kind, ext, attempts):

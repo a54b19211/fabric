@@ -188,17 +188,12 @@ def test_pdf_scan_with_mineru_off_is_text_layer_missing(tmp_path, monkeypatch):
     assert (out["status"], out["error"]) == ("unsupported", "text_layer_missing")
 
 
-def test_real_sichuan_pdf_table_is_read_cell_by_cell(no_mineru):
-    """四川局 2021 年第 7 号通告（审计 fxjzh D3）：MinerU 识别成“通 牛”“维染膏葡酒”，落款丢失；文字层是对的。"""
+def test_real_sichuan_pdf_wide_table_is_not_read_from_text_layer(no_mineru):
+    """四川局 2021 年第 7 号通告：第 2 页画线表格（程序数出 16 个列位）。PDF 门（主人 12-03）：宽框线表禁止用 pypdf_text 读，交 MinerU；
+    没有 MinerU 时不出正文（以前文字层逐格读对了这张表、MinerU 识别错字，这个取舍记在 PDF门/修复与引擎对比.md）。"""
     out = ap.parse_file(**stored(FIXTURES / "sichuan_2021_7.pdf"))
-    assert out["parse_method"] == "pypdf_text"
-    text = out["text"]
-    assert "四川省药品监督管理局\n\n2021 年 5 月 8 日" in text
-    row = next(line for line in text.splitlines() if line.startswith("| 1 |"))
-    for cell in ("SJD20070030", "凯维斯染发膏（葡萄酒红）", "广州市凯维斯化妆品有限公司", "30ml+30ml/盒",
-                 "绵阳市市场监督管理局", "四川省药品检验研究院"):
-        assert f"| {cell} |" in row
-    assert "- 2 -" not in text
+    assert out["status"] != "parsed"
+    assert any("complex_table:wide_table" in a for a in out["attempts"])
 
 
 # ── tidy（A7）与完整性（A6）──
