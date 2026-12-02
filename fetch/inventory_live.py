@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -166,6 +167,21 @@ def stale_source(source_id: str, out: dict) -> dict:
     return out
 
 
+def run_states(engine, watches) -> dict[str, dict] | None:
+    """{计划: {"active_run": 有没有活动的运行（状态里有 active_run_id）, "in_schedule": 在不在调度名单里}}。
+    名单读本进程的 DATAFABRIC_WATCHES（调度的环境变量）；本进程没有这个变量就取不到，in_schedule 是 None，页面只按有没有活动的运行分。
+    一条 67 行小表的查询，超时或出错是 None。"""
+    keys = {source_refresh._key(watch): watch.id for watch in watches}
+    sql = "SELECT watch_key, (state ->> 'active_run_id') IS NOT NULL AS active FROM fabric_source_watches WHERE watch_key = ANY(:k)"
+    try:
+        found = {row["watch_key"]: bool(row["active"]) for row in inventory._run(engine, sql, {"k": list(keys)}, TIMEOUT)}
+    except DBAPIError:
+        return None
+    listed = {watch.id for watch in source_refresh.scheduled_watches()} if os.environ.get("DATAFABRIC_WATCHES") is not None else None
+    return {watch_id: {"active_run": found.get(key, False), "in_schedule": None if listed is None else watch_id in listed}
+            for key, watch_id in keys.items()}
+
+
 def compute() -> dict:
     """一轮：从快照表读各来源的起点序号，再逐来源问库。"""
     engine = records.fabric_engine()
@@ -173,7 +189,8 @@ def compute() -> dict:
     base = inventory._run(engine, "SELECT watch_id, source_id, stored, source_seq FROM fabric_inventory_watch", {}, TIMEOUT)
     seq_of = {row["source_id"]: row["source_seq"] for row in base if row["source_seq"] is not None}
     plans = source_plans([w for w in source_refresh.catalog_watches() if w.request.source_id in seq_of])
-    return {"asked_at": _now(), "sources": {source_id: one_source(engine, source_id, group, seq_of[source_id], deadline)
+    states = run_states(engine, source_refresh.catalog_watches())
+    return {"asked_at": _now(), "plan_runs": states, "sources": {source_id: one_source(engine, source_id, group, seq_of[source_id], deadline)
                                             for source_id, group in plans.items()}}
 
 

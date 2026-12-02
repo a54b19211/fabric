@@ -258,3 +258,17 @@ def test_read_marks_the_shared_topic_rows_and_stored_share_adds_up_without_repea
     assert by["cde-work"]["stored_basis"] is None and by["cde-work"]["stored_share"] == 7
     assert {by[w]["stored_source"] for w in epmc} == {"europe_pmc"} and by["cde-work"]["stored_source"] is None
     assert got["stored_total"] == 10157 and sum(w["stored_share"] for w in got["watches"]) == 10157
+
+
+def test_live_says_per_plan_whether_a_run_is_active_and_whether_it_is_in_the_scheduler_list(monkeypatch):
+    from fetch import inventory_live as live, source_refresh
+
+    watches = source_refresh.catalog_watches()[:2]
+    first_key = source_refresh._key(watches[0])
+    monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: [{"watch_key": first_key, "active": True}])
+    monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
+    got = live.run_states(object(), watches)
+    assert got[watches[0].id] == {"active_run": True, "in_schedule": None}  # 名单取不到：None，只按活动的运行分
+    assert got[watches[1].id]["active_run"] is False  # 状态里没有活动的运行
+    monkeypatch.setenv("DATAFABRIC_WATCHES", "[]")
+    assert live.run_states(object(), watches)[watches[0].id]["in_schedule"] is False
