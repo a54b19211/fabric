@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -229,6 +229,21 @@ def raw(
     )
 
 
+FDA_CRL_FILES = "https://download.open.fda.gov/crl/"  # openFDA 完整回应函原件 PDF 的公开下载目录（12-03 实测 34/34 可取）
+
+
+def public_original_url(record) -> str | None:
+    """没有落盘原件文件的版本，原件的公开地址：FDA 完整回应函按 facts.file_name 拼 openFDA 下载地址；
+    其余用版本的 source_url（http/https）。都没有返回 None。"""
+    from urllib.parse import quote
+
+    facts = record.facts or {}
+    if record.source_id == "fda_crl" and facts.get("file_name"):
+        return FDA_CRL_FILES + quote(str(facts["file_name"]), safe="")
+    url = record.source_url or ""
+    return url if url.startswith(("http://", "https://")) else None
+
+
 @router.get("/versions/{version_id}/original", dependencies=[Depends(require_read)])
 def original(
     version_id: str,
@@ -246,6 +261,11 @@ def original(
     facts = record.facts or {}
     path = Path(str(facts.get("store_path") or ""))
     if facts.get("role") != "attachment" or not path.is_file():
+        url = public_original_url(record)
+        if url:  # 没有落盘的原件、但原件有公开地址（如 FDA 完整回应函）：跳转过去，正文里也写明地址
+            return JSONResponse(status_code=307, headers={"Location": url}, content={
+                "original_url": url, "stored_locally": False,
+                "note": "fabric 没有落盘这份原件；原件在公开地址，按 original_url 回看"})
         raise HTTPException(status_code=404, detail={"code": "original_file_missing", "message": "这个版本没有落盘的原件文件"})
     content = path.read_bytes()
     if hashlib.sha256(content).hexdigest() != facts.get("sha256"):

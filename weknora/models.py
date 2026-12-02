@@ -125,3 +125,7 @@ class Rerank(StrictModel):
 class Disable(StrictModel):
     reason: str = Field(min_length=1, max_length=500)
     state: Literal["disabled", "withdrawn", "revoked", "superseded"] = "disabled"
+
+class Suspend(StrictModel):
+    """停用 / 恢复（不删）的原因，记进回执库。"""
+    reason: str = Field(min_length=1, max_length=500)

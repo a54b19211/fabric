@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from .models import Disable, Features, Publication, Rerank, Search
+from .models import Disable, Features, Publication, Rerank, Search, Suspend
 from .service import CONTRACT, Service
 
 
@@ -32,6 +32,14 @@ def create_app(config_path):
     @app.post("/api/v1/kdd/publications/{pid}/disable")
     def disable(pid: str, req: Disable):
         return service.disable(pid, req)
+    @app.post("/api/v1/kdd/publications/{pid}/suspend")
+    def suspend(pid: str, req: Suspend):
+        # 停用一篇（不删）：分块 is_enabled 置否，检索不到；文档、分块、向量都留着
+        return service.suspend(pid, req, enabled=False)
+    @app.post("/api/v1/kdd/publications/{pid}/resume")
+    def resume(pid: str, req: Suspend):
+        # 恢复停用的一篇：分块 is_enabled 置是
+        return service.suspend(pid, req, enabled=True)
     @app.post("/api/v1/kdd/features")
     def features(req: Features):
         return service.features(req)

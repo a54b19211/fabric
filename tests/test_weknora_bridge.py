@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from weknora.app import create_app
-from weknora.models import Disable, Features, Publication, Rerank, Search
+from weknora.models import Disable, Features, Publication, Rerank, Search, Suspend
 from weknora.service import Service, UpstreamError, aggregate, identity
 
 KB = "bounded-kb"
@@ -109,9 +109,14 @@ class ServiceTests(unittest.TestCase):
             if self.fail_disable:
                 raise HTTPException(502,"disable failed")
             kid=path.split("/")[4]
+            parts=path.split("/")
+            enabled=bool((kwargs.get("json") or {}).get("is_enabled", False))
             for c in self.store.chunks[kid]:
-                c["is_enabled"]=False
-                c["vector_enabled"]=False
+                if len(parts) > 5 and c["id"] != parts[5]:
+                    continue  # PUT /chunks/{kid}/{chunk_id}：只改这一块
+                c["is_enabled"]=enabled
+                c["vector_enabled"]=enabled
+            self.chunk_puts = getattr(self, "chunk_puts", 0) + 1
             return {"data":{}}
         raise AssertionError((method,path))
 
@@ -304,6 +309,22 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as e:
             self.s.publish(Publication(**payload()))
         self.assertEqual(e.exception.status_code,409)
+
+    def test_suspend_disables_chunks_without_deleting_and_resume_restores(self):
+        receipt=self.s.publish(Publication(**payload()))
+        kid,pid=receipt["knowledge_id"],receipt["publication_id"]
+        out=self.s.suspend(pid,Suspend(reason="PDF 解析质量门：未过门"),enabled=False)
+        self.assertEqual((out["changed"],out["failed"],out["enabled_chunks"],out["vector_enabled_chunks"]),(1,[],0,0))
+        self.assertIn(kid,self.store.docs)  # 不删：文档、分块都还在
+        self.assertEqual(self.deletes,[])
+        status=self.s.status(pid)
+        self.assertEqual((status["source_status"],status["index_status"],status["vector_count"]),("disabled","disabled",0))
+        self.assertEqual(self.s.features(self.member_request())["returned_count"],0)
+        again=self.s.suspend(pid,Suspend(reason="重复停用"),enabled=False)
+        self.assertEqual(again["changed"],0)  # 已经关掉的不再改
+        back=self.s.suspend(pid,Suspend(reason="恢复"),enabled=True)
+        self.assertEqual((back["changed"],back["enabled_chunks"]),(1,1))
+        self.assertEqual(self.s.status(pid)["index_status"],"ready")
 
     def test_withdraw_of_a_document_already_gone_upstream_is_done(self):
         receipt=self.s.publish(Publication(**payload()))

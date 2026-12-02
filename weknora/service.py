@@ -618,6 +618,39 @@ class Service:
                 self.journal.update(pid, upload_status="deleted")
             return self.status(pid)
 
+    def suspend(self, pid, req, enabled=False):
+        """停用（enabled=False）或恢复（True）一篇已发布的知识，不删：经 WeKnora 正常的分块接口
+        PUT /api/v1/chunks/{knowledge_id}/{chunk_id} {"is_enabled": ...} 把这篇的文本分块逐块关掉（或打开），
+        WeKnora 自己同步向量索引、记分块修订；文档、分块、向量都留着，随时可恢复。回执库记 source_status=suspended
+        （恢复后回 active）。已经是目标状态的分块不再改，重复调用安全。PDF 解析质量门 12-03 用它停用清库前送进去的 PDF 文章。"""
+        with self.write_lock:
+            row = self.row(pid, receipt_only=True)
+            kid = row["knowledge_id"]
+            if not kid or row["upload_status"] == "deleted":
+                return {"publication_id": pid, "knowledge_id": kid, "changed": 0, "failed": [],
+                        "note": "WeKnora 里没有这篇（没建成或已删除），不用停用"}
+            value = row["payload"]
+            _, chunks = self.store.document(value["knowledge_base_id"], kid)
+            changed, failed = 0, []
+            for chunk in chunks:
+                if chunk["chunk_type"] != "text" or bool(chunk["is_enabled"]) == enabled:
+                    continue
+                try:
+                    self.request("PUT", "/api/v1/chunks/" + quote(kid, safe="") + "/" + quote(chunk["id"], safe=""),
+                                 json={"is_enabled": enabled})
+                    changed += 1
+                except (UpstreamError, HTTPException) as exc:
+                    failed.append({"chunk_id": chunk["id"], "status": getattr(exc, "status_code", None)})
+            if not failed:
+                self.journal.update(pid, source_status="active" if enabled else "suspended",
+                                    disable_reason=None if enabled else req.reason)
+            _, after = self.store.document(value["knowledge_base_id"], kid)
+            text_chunks = [c for c in after if c["chunk_type"] == "text"]
+            return {"publication_id": pid, "knowledge_id": kid, "changed": changed, "failed": failed,
+                    "text_chunks": len(text_chunks),
+                    "enabled_chunks": sum(1 for c in text_chunks if c["is_enabled"]),
+                    "vector_enabled_chunks": sum(1 for c in text_chunks if c.get("vector_enabled"))}
+
     def delete_document(self, kid):
         try:
             self.request("DELETE", "/api/v1/knowledge/" + quote(kid, safe=""))
