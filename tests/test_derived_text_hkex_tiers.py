@@ -48,24 +48,35 @@ def test_categories_map_to_tiers():
         assert tier_of(cat) == want, cat
 
 
-def test_claim_order_others_then_annual_then_other_tiers(monkeypatch):
+def test_claim_order_fresh_first_then_retries_others_then_tiers(monkeypatch):
+    """先领从没失败过的（每一轮里先其他来源、再港交所 1–3 档），再领失败过、到了重试时间的：反复失败的厚年报不头阻塞（12-02）。"""
     calls = []
-    monkeypatch.setattr(dt, "_claim_plain", lambda c, s, r, seen: calls.append(("plain", tuple(s))))
-    monkeypatch.setattr(dt, "_claim_hkex", lambda c, s, r, seen, tier: calls.append(("hk", tuple(s), tier)))
+    monkeypatch.setattr(dt, "_claim_plain", lambda c, s, r, seen, where, shard: calls.append(("plain", tuple(s), "status='failed')" in where)))
+    monkeypatch.setattr(dt, "_claim_hkex", lambda c, s, r, seen, tier, where, shard: calls.append(("hk", tier, "status='failed')" in where)))
     assert dt._claim(None, ["nmpa", "hkex", "hkex_reports"], 3600, []) is None
-    assert calls == [("plain", ("nmpa",)), ("hk", ("hkex", "hkex_reports"), 0), ("hk", ("hkex", "hkex_reports"), 1),
-                     ("hk", ("hkex", "hkex_reports"), 2)]
+    assert calls == [("plain", ("nmpa",), True), ("hk", 0, True), ("hk", 1, True), ("hk", 2, True),
+                     ("plain", ("nmpa",), False), ("hk", 0, False), ("hk", 1, False), ("hk", 2, False)]
 
 
 def test_other_source_row_wins_and_hkex_only_source_skips_plain(monkeypatch):
     calls = []
-    monkeypatch.setattr(dt, "_claim_plain", lambda c, s, r, seen: calls.append("plain") or {"version_id": "x"})
+    monkeypatch.setattr(dt, "_claim_plain", lambda *a: calls.append("plain") or {"version_id": "x"})
     monkeypatch.setattr(dt, "_claim_hkex", lambda *a: calls.append("hk"))
     assert dt._claim(None, ["nmpa", "hkex"], 3600, []) == {"version_id": "x"} and calls == ["plain"]
     calls.clear()
     monkeypatch.setattr(dt, "_claim_plain", lambda *a: calls.append("plain"))
-    monkeypatch.setattr(dt, "_claim_hkex", lambda c, s, r, seen, tier: calls.append(("hk", tier)) or ({"version_id": "y"} if tier == 0 else None))
+    monkeypatch.setattr(dt, "_claim_hkex", lambda c, s, r, seen, tier, where, shard: calls.append(("hk", tier)) or ({"version_id": "y"} if tier == 0 else None))
     assert dt._claim(None, ["hkex"], 3600, []) == {"version_id": "y"} and calls == [("hk", 0)]
     calls.clear()
     assert dt._claim(None, ["nmpa"], 3600, []) is None  # 没有港交所来源时不碰港交所
     assert not any(isinstance(c, tuple) for c in calls)
+
+
+def test_pending_conditions_per_lane():
+    cloud, text_lane, ocr = dt._pending("cloud", False), dt._pending("text", False), dt._pending("ocr", False)
+    assert "cloud_too_many_pages" in cloud and "cloud_too_many_pages" not in text_lane + ocr  # 云端超页的只留给 ocr
+    assert "d.attempt>=:max_attempts" in cloud and "d.attempt>=:max_attempts" in text_lane
+    assert "d.attempt>=:max_attempts" not in ocr and '"mineru:%' in ocr  # ocr 只数自部署 MinerU 自己的失败
+    assert "status='failed')" in dt._pending("ocr", True) and "status='failed')" not in ocr
+    assert dt._shard_sql(None) == "" and ":shard_n" in dt._shard_sql((1, 4))
+    assert dt._params(["hkex"], 60, [], (1, 4))["shard_k"] == 1

@@ -134,9 +134,16 @@ def mineru_base() -> str:
 
 
 def _mineru(path: str) -> dict:
+    """自部署 MinerU。全局单路（clean.mineru_local 加锁）；超时 DATAFABRIC_MINERU_TIMEOUT 秒（默认 300，几百页的大年报要更长）。
+    mode=local（存量清零的 ocr 通道）时，连不上、超时、服务端 5xx 记 deferred（不当文件失败、这一批停下），免得服务坏了把整批记死，
+    也免得超时以后服务端还在算、下一份又压上去（显卡和别的服务共用）。"""
     from clean import mineru_local
 
-    return mineru_local.parse(path, base=mineru_base(), content_list=True, timeout=300)
+    answer = mineru_local.parse(path, base=mineru_base(), content_list=True,
+                                timeout=float(os.environ.get("DATAFABRIC_MINERU_TIMEOUT", "300")))
+    if answer.get("unavailable") and _mode() == "local":
+        return {**answer, "deferred": True, "retry_at": None}
+    return answer
 
 
 def _mineru_cloud(path: str) -> dict:
@@ -145,13 +152,21 @@ def _mineru_cloud(path: str) -> dict:
     return mineru_cloud.parse(path)
 
 
+def _mode() -> str:
+    """DATAFABRIC_MINERU_MODE：off / cloud / local / 空（见 _plan）。parse_file(mode=...) 给了就在这一份的解析期间用它。"""
+    return _MODE_OVERRIDE[0] if _MODE_OVERRIDE[0] is not None else os.environ.get("DATAFABRIC_MINERU_MODE", "")
+
+
+_MODE_OVERRIDE: list = [None]
+
+
 def _cloud_enabled() -> bool:
     return bool(os.environ.get("DATAFABRIC_MINERU_CLOUD_TOKEN"))
 
 
 def _mineru_off() -> bool:
     """DATAFABRIC_MINERU_MODE=off：不调 MinerU（自部署和云端都不调），PDF 只读文字层，Word 只用本机读法。"""
-    return os.environ.get("DATAFABRIC_MINERU_MODE", "") == "off"
+    return _mode() == "off"
 
 
 def _office(path: str) -> dict:
@@ -168,7 +183,7 @@ def _office_doc(path: str) -> dict:
 
 def _cloud_only() -> bool:
     """DATAFABRIC_MINERU_MODE=cloud: PDF / DOCX go straight to MinerU cloud (no self-hosted MinerU is deployed)."""
-    return os.environ.get("DATAFABRIC_MINERU_MODE", "") == "cloud" and _cloud_enabled()
+    return _mode() == "cloud" and _cloud_enabled()
 
 
 def _doc_to_pdf(path: str) -> str:
@@ -291,6 +306,10 @@ def _plan(ext):
              ".pdf": [("pypdf_text", _pdf_text_layer, "pdf_page")]}.get(ext, [])
     if _mineru_off():
         return local
+    if _mode() == "local":  # 只走自部署 MinerU、不走云端（ocr 通道）
+        if ext in (".pdf", ".docx"):
+            return local + [("mineru", _mineru, "pdf_page" if ext == ".pdf" else None)]
+        return local + [("libreoffice_pdf+mineru", lambda p: _mineru(_doc_to_pdf(p)), "converted_page")]
     if cloud and _cloud_only() and ext in (".pdf", ".docx"):
         return local + cloud
     if ext == ".pdf":
@@ -459,7 +478,17 @@ def _jats(path: Path, ext: str) -> dict:
                    segments=parsed["segments"], locator_kind=parsed["locator_kind"])
 
 
-def parse_file(*, store_path: str, sha256: str, file_ext: str | None = None, **_ignored) -> dict:
+def parse_file(*, store_path: str, sha256: str, file_ext: str | None = None, mode: str | None = None,
+               **_ignored) -> dict:
+    """mode 给了就用它代替环境里的 DATAFABRIC_MINERU_MODE（clean.derived_text 的通道）。"""
+    _MODE_OVERRIDE[0] = mode
+    try:
+        return _parse_file(store_path=store_path, sha256=sha256, file_ext=file_ext)
+    finally:
+        _MODE_OVERRIDE[0] = None
+
+
+def _parse_file(*, store_path: str, sha256: str, file_ext: str | None = None) -> dict:
     path = Path(store_path or "")
     unusable = _unusable_original(path, store_path, sha256, file_ext)
     if unusable is not None:

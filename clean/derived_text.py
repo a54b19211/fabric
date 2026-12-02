@@ -52,19 +52,100 @@ def _scrub(value):
     return value
 
 
-def _claim(conn, sources, retry_after_seconds, seen):
+# 通道（lane，12-02 存量清零）：
+# - cloud：常驻服务（原来的做法：文字层 → 云端 MinerU），给日常增量；云端已回过“超过 200 页”的不再领（云端做不了，留给 ocr 通道）；
+# - text：只用本机读法（PDF 文字层、Word、Excel），要 OCR 的不写结果、跳过（留给 ocr / cloud 通道），几个进程按 --shard 分片并行；
+# - ocr：内网自部署 MinerU（单路，见 clean.mineru_local 的全局锁），不走云端；云端那边的失败（超时、超页）不计入它的尝试次数。
+LANES = ("cloud", "text", "ocr")
+
+
+def _pending(lane, fresh):
+    """待领条件（SQL 片段，v 是附件版本）：当前处理器版本下没有成功/不支持/不全的结果、上次失败已过 retry_after；
+    失败次数：cloud/text 按全部失败算，满 MAX_ATTEMPTS 不再领；ocr 只算自部署 MinerU 自己的失败；
+    fresh：从没失败过的（先领这些，反复失败的排后面，不头阻塞）。"""
+    out = """NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
+                            AND (d.status<>'failed' OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))"""
+    if lane == "ocr":
+        out += """ AND (SELECT count(*) FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
+                        AND d.status='failed' AND d.parse_attempts::text LIKE '%"mineru:%') < :max_attempts"""
+    else:
+        out += """ AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id
+                                   AND d.processor_version=:pv AND d.attempt>=:max_attempts)"""
+    if lane == "cloud":
+        out += """ AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id
+                                   AND d.processor_version=:pv AND d.parse_attempts::text LIKE '%cloud_too_many_pages%')"""
+    if fresh:
+        out += """ AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id
+                                   AND d.processor_version=:pv AND d.status='failed')"""
+    return out
+
+
+def _shard_sql(shard):
+    """shard=(k, n)：只领 hashtext(版本号) 落在第 k 片的（几个 text 进程并行，不重复读同一份要 OCR 的件）。"""
+    return " AND mod(abs(hashtext(v.version_id::text)), :shard_n) = :shard_k" if shard else ""
+
+
+def _claim(conn, sources, retry_after_seconds, seen, lane="cloud", shard=None):
     """领一个待解析的附件版本并锁住（这一轮已经做过的 seen 不再领）；没有返回 None。
-    先领港交所以外的来源（原来的顺序）；那些都做完了，再按 HKEX_TIERS 的档次领港交所公告。"""
+    先领从没失败过的（fresh），再领失败过、到了重试时间的；每一轮里先港交所以外的来源（原来的顺序），再按 HKEX_TIERS 的档次领
+    港交所公告。以前第 1 档几十份厚年报反复云端超时，4 个进程一直卡在它们上面，后面几千份文字版 PDF 领不到（12-02）。"""
     others = [s for s in sources if s not in HKEX_SOURCES]
-    row = _claim_plain(conn, others, retry_after_seconds, seen) if others else None
-    if row is not None:
-        return row
     hk = [s for s in sources if s in HKEX_SOURCES]
-    for tier in range(len(HKEX_TIERS)) if hk else ():
-        row = _claim_hkex(conn, hk, retry_after_seconds, seen, tier)
+    for fresh in (True, False):
+        where = _pending(lane, fresh) + _shard_sql(shard)
+        row = _claim_plain(conn, others, retry_after_seconds, seen, where, shard) if others else None
         if row is not None:
             return row
+        for tier in range(len(HKEX_TIERS)) if hk else ():
+            row = _claim_hkex(conn, hk, retry_after_seconds, seen, tier, where, shard)
+            if row is not None:
+                return row
     return None
+
+
+def _params(sources, retry_after_seconds, seen, shard, **more):
+    return {"pv": attachment_parse.PROCESSOR_VERSION, "sources": list(sources), "max_attempts": MAX_ATTEMPTS,
+            "retry_after": retry_after_seconds, "seen": list(seen),
+            **({"shard_k": shard[0], "shard_n": shard[1]} if shard else {}), **more}
+
+
+def _never():
+    return "^(" + "|".join(re.escape(n) for n in HKEX_NEVER) + ")"
+
+
+def core_ids(conn, sources, lane="cloud", *, sample=None, seed=0, retry_after_seconds=3600):
+    """待领的核心附件版本号（港交所以外的来源 + 港交所 1–3 档；程序性公告不在内）。sample=N：按种子随机取 N 个（不取“前 N 个”）。"""
+    hk = [s for s in sources if s in HKEX_SOURCES]
+    others = [s for s in sources if s not in HKEX_SOURCES]
+    union = ["SELECT v.version_id FROM fabric_versions v WHERE v.source_id = ANY(:others) "
+             "AND v.payload->'facts'->>'role' = 'attachment' AND " + _pending(lane, False)]
+    params = _params(others, retry_after_seconds, [], None, others=others, hk=hk, seed=str(seed), never=_never())
+    for tier in range(len(HKEX_TIERS)) if hk else ():
+        params[f"t{tier}"] = hkex_tier_pattern(tier)
+        union.append(
+            "SELECT v.version_id FROM fabric_versions v JOIN fabric_attachment_links l ON l.attachment_version_id = v.version_id "
+            "JOIN fabric_versions p ON p.version_id = l.parent_version_id WHERE v.source_id = ANY(:hk) "
+            "AND v.payload->'facts'->>'role' = 'attachment' "
+            f"AND (p.payload->'facts'->'structured'->>'summary') ~ :t{tier} "
+            "AND (p.payload->'facts'->'structured'->>'summary') !~ :never AND " + _pending(lane, False))
+    query = "SELECT DISTINCT version_id FROM (" + " UNION ".join(union) + ") x"
+    if sample:
+        query = f"SELECT version_id FROM ({query}) y ORDER BY md5(version_id::text || :seed) LIMIT {int(sample)}"
+    return [r[0] for r in conn.execute(text(query), params).all()]
+
+
+def _claim_listed(conn, versions, seen):
+    """领清单里的一个版本（--version、--sample 给的），不看已有结果（重跑 incomplete 用）；锁法同上。"""
+    return conn.execute(
+        text("""
+          SELECT v.version_id, v.source_id, v.is_demo, v.source_record_id, v.payload->'facts' AS facts
+          FROM fabric_versions v
+          WHERE v.version_id = ANY(:ids) AND v.payload->'facts'->>'role' = 'attachment' AND NOT (v.version_id = ANY(:seen))
+          ORDER BY v.published_seq LIMIT 1
+          FOR NO KEY UPDATE OF v SKIP LOCKED
+        """),
+        {"ids": list(versions), "seen": list(seen)},
+    ).mappings().first()
 
 
 def hkex_tier_pattern(tier):
@@ -73,8 +154,8 @@ def hkex_tier_pattern(tier):
     return re.escape(prefix) + "[^]]*(" + "|".join(re.escape(t) for t in tags) + ")"
 
 
-def _claim_hkex(conn, sources, retry_after_seconds, seen, tier):
-    """领一份港交所公告 PDF：父公告的类别在这一档的清单里，且不属于 HKEX_NEVER。条件和 _claim_plain 一样。"""
+def _claim_hkex(conn, sources, retry_after_seconds, seen, tier, where=None, shard=None):
+    """领一份港交所公告 PDF：父公告的类别在这一档的清单里，且不属于 HKEX_NEVER。待领条件 where 见 _pending。"""
     return conn.execute(
         text("""
           SELECT v.version_id, v.source_id, v.is_demo, v.source_record_id, v.payload->'facts' AS facts
@@ -85,51 +166,33 @@ def _claim_hkex(conn, sources, retry_after_seconds, seen, tier):
             AND (p.payload->'facts'->'structured'->>'summary') ~ :pattern
             AND (p.payload->'facts'->'structured'->>'summary') !~ :never
             AND NOT (v.version_id = ANY(:seen))
-            AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
-                            AND (d.status<>'failed' OR d.attempt>=:max_attempts
-                                 OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))
+            AND """ + (where or _pending("cloud", False)) + """
           ORDER BY v.published_seq
           LIMIT 1
           FOR NO KEY UPDATE OF v SKIP LOCKED
         """),
-        {
-            "pv": attachment_parse.PROCESSOR_VERSION,
-            "sources": list(sources),
-            "pattern": hkex_tier_pattern(tier),
-            "never": "^(" + "|".join(re.escape(n) for n in HKEX_NEVER) + ")",
-            "max_attempts": MAX_ATTEMPTS,
-            "retry_after": retry_after_seconds,
-            "seen": list(seen),
-        },
+        _params(sources, retry_after_seconds, seen, shard, pattern=hkex_tier_pattern(tier), never=_never()),
     ).mappings().first()
 
 
-def _claim_plain(conn, sources, retry_after_seconds, seen):
-    """原来的领法：来源在 sources 里、按发布顺序。"""
+def _claim_plain(conn, sources, retry_after_seconds, seen, where=None, shard=None):
+    """原来的领法：来源在 sources 里、按发布顺序。待领条件 where 见 _pending。"""
     return conn.execute(
         text("""
           SELECT v.version_id, v.source_id, v.is_demo, v.source_record_id, v.payload->'facts' AS facts
           FROM fabric_versions v
           WHERE v.source_id = ANY(:sources) AND v.payload->'facts'->>'role' = 'attachment'
             AND NOT (v.version_id = ANY(:seen))
-            AND NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
-                            AND (d.status<>'failed' OR d.attempt>=:max_attempts
-                                 OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))
+            AND """ + (where or _pending("cloud", False)) + """
           ORDER BY v.published_seq
           LIMIT 1
           FOR NO KEY UPDATE OF v SKIP LOCKED
         """),
-        {
-            "pv": attachment_parse.PROCESSOR_VERSION,
-            "sources": list(sources),
-            "max_attempts": MAX_ATTEMPTS,
-            "retry_after": retry_after_seconds,
-            "seen": list(seen),
-        },
+        _params(sources, retry_after_seconds, seen, shard),
     ).mappings().first()
 
 
-def _parse(conn, facts):
+def _parse(conn, facts, mode=None):
     """同 sha256 的文件已有成功结果就复用（只复用当前处理器版本的；REUSABLE_VERSIONS 现在为空，见 attachment_parse v4），
     否则解析这个文件。"""
     reused = conn.execute(
@@ -154,7 +217,7 @@ def _parse(conn, facts):
              "attempts": ["reused_same_sha256", *flags], "segments": reused["segments"],
              "locator_kind": reused["locator_kind"]}, int(facts.get("size") or 0))
     return attachment_parse.parse_file(
-        store_path=facts.get("store_path"), sha256=facts.get("sha256"), file_ext=facts.get("file_ext")
+        store_path=facts.get("store_path"), sha256=facts.get("sha256"), file_ext=facts.get("file_ext"), mode=mode
     )
 
 
@@ -202,34 +265,55 @@ def _failed(exc):
             "attempts": [tag], "segments": [], "locator_kind": None}
 
 
-def process(*, batch=20, sources=ATTACHMENT_SOURCES, retry_after_seconds=3600, time_budget_seconds=1800):
-    """解析最多 batch 个待处理附件（或到时间为止）；返回本批各状态计数。解析期间那一行一直锁着（见模块说明）。"""
+# 各通道用的解析方式（attachment_parse._plan 的 mode）：cloud 照服务环境（DATAFABRIC_MINERU_MODE），text 只用本机读法，ocr 走自部署 MinerU
+LANE_MODE = {"cloud": None, "text": "off", "ocr": "local"}
+
+
+def process(*, batch=20, sources=ATTACHMENT_SOURCES, retry_after_seconds=3600, time_budget_seconds=1800, lane="cloud",
+            shard=None, versions=None):
+    """解析最多 batch 个待处理附件（或到时间为止）；返回本批各状态计数。解析期间那一行一直锁着（见模块说明）。
+    lane 见 LANES；versions 给了就只做这几个版本（不看已有结果）。text 通道只写成功的结果，读不出的（要 OCR 等）不写、
+    记 skipped，并打印版本号（needs_ocr）。"""
     from store.records import fabric_engine
 
+    if lane not in LANES:
+        raise ValueError("lane")
     engine = fabric_engine()
     began = time.monotonic()
     counts, seen = {"parsed": 0, "failed": 0, "unsupported": 0, "incomplete": 0}, []
     while len(seen) < batch and time.monotonic() - began < time_budget_seconds:
         with engine.begin() as conn:
             conn.execute(text("SET LOCAL statement_timeout='30000ms'"))
-            row = _claim(conn, sources, retry_after_seconds, seen)
+            if versions is not None:
+                row = _claim_listed(conn, versions, seen)
+            else:
+                row = _claim(conn, sources, retry_after_seconds, seen, lane, shard)
             if row is None:
                 break
             seen.append(row["version_id"])
             try:
-                result = _parse(conn, row["facts"] or {})
-                if result["status"] == "deferred":  # 云端额度/限频：不写结果、不占尝试次数；暂停期内别的文件也做不了
+                result = _parse(conn, row["facts"] or {}, LANE_MODE[lane])
+                if result["status"] == "deferred":  # 云端额度/限频、自部署 MinerU 连不上：不写结果、不占尝试次数；这一批停下
                     counts["deferred"] = counts.get("deferred", 0) + 1
+                    print(json.dumps({"deferred": row["version_id"], "reason": result.get("error")}, ensure_ascii=False),
+                          flush=True)
                     break
-                with conn.begin_nested():  # 写失败只回滚这一次写，事务还能用来记失败
-                    _write(conn, row, result)
+                if lane == "text" and result["status"] != "parsed":  # 本机读不出：留给 ocr / cloud 通道，不占尝试次数
+                    result = {"status": "skipped"}
+                    print(json.dumps({"needs_ocr": row["version_id"]}), flush=True)
+                else:
+                    with conn.begin_nested():  # 写失败只回滚这一次写，事务还能用来记失败
+                        _write(conn, row, result)
             except Exception as exc:  # 一个坏附件只跳过它自己：记成 failed（占一次尝试，满 MAX_ATTEMPTS 次不再领），服务不退出
                 result = _failed(exc)
                 print(json.dumps({"attachment_skipped": row["version_id"], "reason": result["error"]}, ensure_ascii=False),
                       flush=True)
-                with conn.begin_nested():
-                    _write(conn, row, result)
-        counts[result["status"]] += 1
+                if lane == "text":
+                    result = {"status": "skipped"}
+                else:
+                    with conn.begin_nested():
+                        _write(conn, row, result)
+        counts[result["status"]] = counts.get(result["status"], 0) + 1
     return counts
 
 

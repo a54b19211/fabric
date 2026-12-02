@@ -38,18 +38,18 @@ class FakeEngine:
         yield self.conn
 
 
-def run(monkeypatch, rows, parse):
+def run(monkeypatch, rows, parse, **kwargs):
     conn = FakeConn(rows)
     monkeypatch.setattr("store.records.fabric_engine", lambda: FakeEngine(conn))
-    monkeypatch.setattr(derived_text, "_claim", lambda c, s, r, seen: conn.rows.pop(0) if conn.rows else None)
-    monkeypatch.setattr(derived_text, "_parse", lambda c, facts: parse(facts))
+    monkeypatch.setattr(derived_text, "_claim", lambda c, s, r, seen, lane, shard: conn.rows.pop(0) if conn.rows else None)
+    monkeypatch.setattr(derived_text, "_parse", lambda c, facts, mode: parse(facts))
     # _write 里查下一个 attempt 的那句：替身返回 1
     class One:
         def scalar_one(self):
             return 1
     real_execute = conn.execute
     conn.execute = lambda stmt, params=None: (real_execute(stmt, params), One())[1]
-    out = derived_text.process(batch=5)
+    out = derived_text.process(batch=5, **kwargs)
     return out, conn
 
 
@@ -82,3 +82,36 @@ def test_one_bad_attachment_is_skipped_and_recorded(monkeypatch, capsys):
     assert bad["status"] == "failed" and bad["error"] == "processing_error:UnicodeEncodeError" and bad["text"] == ""
     assert good["status"] == "parsed" and good["text"] == "好附件"
     assert "attachment_skipped" in capsys.readouterr().out
+
+
+def test_text_lane_writes_only_parsed_and_skips_the_rest(monkeypatch, capsys):
+    """text 通道（本机读法）：读出来的照写；要 OCR 的、出异常的不写、不占尝试次数，打印版本号留给 ocr / cloud 通道。"""
+    def parse(facts):
+        if facts["n"] == 1:
+            return {**parsed(""), "status": "unsupported", "error": "text_layer_missing"}
+        if facts["n"] == 2:
+            raise ValueError("bad pdf")
+        return parsed("文字版")
+
+    out, conn = run(monkeypatch, [row(1), row(2), row(3)], parse, lane="text")
+    assert out["parsed"] == 1 and out["skipped"] == 2 and out["unsupported"] == 0 and out["failed"] == 0
+    assert [w["status"] for w in conn.written] == ["parsed"]
+    assert f'"needs_ocr": "{row(1)["version_id"]}"' in capsys.readouterr().out
+
+
+def test_deferred_stops_the_batch_without_writing(monkeypatch):
+    out, conn = run(monkeypatch, [row(1), row(2)], lambda f: {"status": "deferred", "error": "local_unreachable"},
+                    lane="ocr")
+    assert out["deferred"] == 1 and conn.written == [] and conn.rows  # 第二份没领
+
+
+def test_lane_passes_its_parse_mode(monkeypatch):
+    modes = []
+    conn = FakeConn([row(1)])
+    monkeypatch.setattr("store.records.fabric_engine", lambda: FakeEngine(conn))
+    monkeypatch.setattr(derived_text, "_claim", lambda c, s, r, seen, lane, shard: conn.rows.pop(0) if conn.rows else None)
+    monkeypatch.setattr(derived_text, "_parse", lambda c, facts, mode: modes.append(mode) or {"status": "deferred"})
+    for lane in ("cloud", "text", "ocr"):
+        conn.rows = [row(1)]
+        derived_text.process(batch=1, lane=lane)
+    assert modes == [None, "off", "local"]

@@ -1,9 +1,16 @@
 """自部署 MinerU（PDF / Office → Markdown）的最小客户端：一个文件 POST 到 <base>/file_parse。地址由调用方给
-（clean/attachment_parse.py · mineru_base：DATAFABRIC_MINERU_URL）。云端 MinerU 在 clean/mineru_cloud.py。"""
+（clean/attachment_parse.py · mineru_base：DATAFABRIC_MINERU_URL）。云端 MinerU 在 clean/mineru_cloud.py。
+
+全局单路（12-02）：内网那台 MinerU 和自建大模型共用一张显卡，只剩十几 GB 显存，本机所有进程同一时间只许一个请求在途：
+发请求前拿同一个文件锁（DATAFABRIC_MINERU_LOCK，默认 ~/.local/state/datafabric/mineru_local.lock，flock 排他、拿不到就等）。
+连不上、超时、服务端 5xx 另带 "unavailable": True（不是这个文件的问题，调用方可以停下，不把文件记成失败）。"""
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -19,6 +26,20 @@ _MIME_MAP = {
 }
 
 
+@contextlib.contextmanager
+def single_flight():
+    """本机所有进程共用的自部署 MinerU 锁：同一时间只有一个请求在途。"""
+    path = Path(os.environ.get("DATAFABRIC_MINERU_LOCK")
+                or Path.home() / ".local/state/datafabric/mineru_local.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def parse(file_path: str, *, base: str, content_list: bool = False, timeout: float = 300) -> dict:
     """按文件扩展名选 MIME type 发给 MinerU 的 /file_parse，返回 {markdown, success, error}（content_list=True 另带
     每个内容块的页码）。支持 .pdf / .doc / .docx / .xls / .xlsx。"""
@@ -28,7 +49,7 @@ def parse(file_path: str, *, base: str, content_list: bool = False, timeout: flo
     mime = _MIME_MAP.get(path_obj.suffix.lower(), "application/octet-stream")
     logger.info(f"[MinerU] 同步解析: {file_path} (mime={mime})")
     try:
-        with open(file_path, "rb") as f:
+        with open(file_path, "rb") as f, single_flight():
             resp = httpx.post(
                 f"{base}/file_parse",
                 files=[("files", (fname, f, mime))],
@@ -65,5 +86,14 @@ def parse(file_path: str, *, base: str, content_list: bool = False, timeout: flo
             out["content_list"] = blocks if isinstance(blocks, list) else None
         return out
     except Exception as e:
-        logger.error(f"[MinerU] 调用异常: {e}")
-        return {"markdown": "", "success": False, "error": str(e)}
+        return _failure(e)
+
+
+def _failure(e: Exception) -> dict:
+    """调用失败的结果；连不上、超时、服务端 5xx 另带 unavailable（不是这个文件的问题）。"""
+    logger.error(f"[MinerU] 调用异常: {type(e).__name__}")
+    out = {"markdown": "", "success": False, "error": type(e).__name__ + ":" + str(e)[:120]}
+    status = getattr(getattr(e, "response", None), "status_code", 0) or 0
+    if isinstance(e, httpx.TransportError) or status >= 500:
+        out["unavailable"] = True
+    return out
