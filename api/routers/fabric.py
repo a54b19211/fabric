@@ -266,10 +266,12 @@ def derived_text(
     cutoff: datetime,
     version_ids: Annotated[list[str], Query(min_length=1, max_length=100)],
 ):
-    """一页版本的加工层派生正文（附件解析结果，含失败原因）。"""
+    """一页版本的加工层派生正文（附件解析结果，含失败原因）。PDF 附件过解析质量门（clean/parse_gate.py）。"""
+    from clean import parse_gate
     from clean.derived_text import for_versions
 
-    return _call(for_versions, source_id, is_demo, version_ids, mode, cutoff)
+    result = _call(for_versions, source_id, is_demo, version_ids, mode, cutoff)
+    return _call(parse_gate.screen, result, nested=False)
 
 
 @router.get("/clean-text", dependencies=[Depends(require_read)])
@@ -297,7 +299,28 @@ def clean_text_route(
             if entry["state"] != "not_visible_or_not_processed":
                 level = quality_level(entry.get("profile"))
                 entry["quality"] = {"level": level, "basis": "profile"} if level else None
-    return result
+    from clean import parse_gate  # PDF 附件过解析质量门：没过门的不给正文（抽取拿不到），质量记"隔离"
+
+    return _call(parse_gate.screen, result, nested=True)
+
+
+@router.get("/parse-gate", dependencies=[Depends(require_read)])
+def parse_gate_route(version_ids: Annotated[list[str] | None, Query(max_length=100)] = None):
+    """PDF 解析质量门：不带参数给门的规则和每格（文种 × 解析通道）过门/暂缓/失败各多少份；
+    带 version_ids 给这些版本各自的发布状态（不是 PDF 附件的不在结果里）。"""
+    from sqlalchemy import text
+
+    from clean import parse_gate
+    from store.records import fabric_engine
+
+    def run():
+        with fabric_engine().begin() as conn:
+            conn.execute(text("SET LOCAL statement_timeout = '30000ms'"))
+            if version_ids:
+                return {"rules": parse_gate.RULES_VERSION, "versions": parse_gate.gates(conn, version_ids)}
+            return parse_gate.summary(conn)
+
+    return _call(run)
 
 
 class SearchRequest(BaseModel):

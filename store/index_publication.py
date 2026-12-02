@@ -23,6 +23,7 @@ from datetime import datetime
 from pydantic import Field
 from sqlalchemy import text
 
+from clean import parse_gate
 from store import index_pieces, records
 from store.record_models import FabricError, Model, VersionRecord, canonical, sha256
 from store.timestamps import parse_timestamp
@@ -107,8 +108,14 @@ def current_artifacts(conn, version_ids):
         return {}
     found = {row["version_id"]: dict(row) for row in conn.execute(text(_CURRENT), {
         "ids": list(version_ids), "profile": profile.PROCESSOR_VERSION, "texts": _text_processors()}).mappings()}
-    for artifact in found.values():
-        artifact["body"] = index_body(artifact["text"], artifact["segments"])
+    gate = parse_gate.gates(conn, found)  # PDF 解析质量门：暂缓、失败的不进知识库，过门的遮掉没过门的表格
+    for version_id, artifact in list(found.items()):
+        body = parse_gate.apply(gate.get(version_id), index_body(artifact["text"], artifact["segments"]),
+                                artifact["segments"])
+        if body is None:
+            del found[version_id]
+            continue
+        artifact["body"] = body
         if artifact["body"] != artifact["text"]:
             artifact["body_sha256"] = sha256(artifact["body"])
     return found
@@ -137,12 +144,16 @@ def artifact_row(conn, version_id, key):
     """这个版本名下、摘要对得上 key 的那份清洗正文 {text, segments, locator_kind, body}；找不到返回 None。
     先看 key 写的那个处理器版本产出的，再看这个版本别的处理器版本产出的（正文相同就是同一份）。"""
     processor, digest = key.rsplit(":", 1)
+    gate = parse_gate.gates(conn, [version_id]).get(version_id)
     for row in conn.execute(text(
         "SELECT text,segments,locator_kind,text_sha256 FROM derived_clean_text WHERE version_id=:v "
         "AND status='parsed' ORDER BY (processor_version=:pv) DESC, created_at DESC, attempt DESC"
     ), {"v": version_id, "pv": processor}).mappings():
-        body = index_body(row["text"], row["segments"])
-        if digest == row["text_sha256"] or (body != row["text"] and digest == sha256(body)):
+        body = parse_gate.apply(gate, index_body(row["text"], row["segments"]), row["segments"])
+        if body is None:  # PDF 解析质量门没过（暂缓、失败）：没有可送、可检索的正文
+            return None
+        # 遮了表格的正文只认遮过以后的摘要（遮之前那份的待办算已被替代，不再送出没遮的表格）
+        if (digest == row["text_sha256"] and body == row["text"]) or (body != row["text"] and digest == sha256(body)):
             return {**row, "body": body}
     return None
 

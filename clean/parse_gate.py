@@ -1,0 +1,214 @@
+"""PDF 解析质量门（产品 12-02 定的硬门）：PDF 附件的解析结果进知识库检索、给抽取之前先过这道门。
+
+门按"文种 × 解析通道"一格一格定（抽检结论见 /data/docs/开发线-2号/PDF门/结论.md）：
+- 正文：每格抽 200 句对原件，断坏（句子被行尾、页尾、页眉页脚、分栏切断或插断，汉字间多空格，英文断词没连回）≤2% 才过；
+- 表格：每格至少 30 份带表的，逐格对原件，整表正确率 ≥95% 才过。
+一份 PDF 附件的发布状态（status）：
+- 过门：这一格正文过了。表格没过的，表格那几行换成同样长度的"〔表格未过质量门……〕"（字的偏移不变，定位照常）；
+- 暂缓：这一格没过、没抽检过（份数不够、新通道、新文种）。解析结果不送知识库、不给抽取，原件照常能回看；
+- 失败：解析本身没出正文（failed / unsupported / incomplete）。
+不是 PDF 的附件、不是附件的版本不归这道门管（返回 None）。
+
+这里只读，不写库：状态按版本的来源、父公告类别、解析方法现算。门的结论改了只改 CELLS，重启用到它的服务即生效。
+"""
+
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import text
+
+RULES_VERSION = "pdfgate.v1-20261203"
+
+# 解析通道：attachment_parse 的 parse_method（同 sha256 复用的记作原来的方法）
+CHANNELS = {"pypdf_text": "pypdf_text", "mineru_cloud": "云端 MinerU", "mineru": "本地 MinerU"}
+
+# 已抽检、正文过门的格（文种, 通道）：值是依据。表格目前没有一格过门（TABLES_PASS 为空）。
+BODY_PASS = {
+    ("港股定期报告", "mineru_cloud"): "200 句断坏约 0.4%（12-03 第一版）",
+    ("A股定期报告", "pypdf_text"): "200 句断坏 1.0%（12-03 第一版）",
+}
+TABLES_PASS: dict[tuple[str, str], str] = {}
+# 抽检过、没过的格（只用来写明原因；不在 BODY_PASS 里的都暂缓）
+BODY_FAIL = {
+    ("指导原则", "pypdf_text"): "断坏约 2.5%", ("港股公告", "mineru_cloud"): "断坏约 3.5%",
+    ("A股公告", "mineru_cloud"): "断坏约 7.1%", ("药审中心附件", "pypdf_text"): "断坏约 7.8%",
+    ("药监局附件", "pypdf_text"): "断坏约 9.3%", ("A股公告", "pypdf_text"): "断坏约 10.7%",
+    ("FDA附件", "pypdf_text"): "断坏约 16%", ("其他", "pypdf_text"): "断坏约 16%",
+    ("港股定期报告", "pypdf_text"): "断坏约 19.5%", ("港股公告", "pypdf_text"): "断坏约 36%",
+}
+TABLE_MARK = "〔表格未过质量门，以原件为准〕"
+
+
+def channel(parse_method: str | None) -> str:
+    method = (parse_method or "").replace("reused_same_sha256:", "")
+    return method.split(":")[0] or "none"
+
+
+def doc_kind(source_id, title=None, parent_summary=None, parent_title=None) -> str:
+    """文种（第一版规则）。说明书、审评报告、招股书、警告信库里还没有对应 PDF，来了先落到"其他"或所属来源，照样暂缓。"""
+    s, ps, pt = source_id, parent_summary or "", parent_title or ""
+    if s == "hkex_reports":
+        return "港股定期报告"
+    if s == "hkex":
+        if re.search(r"財務報表/環境、社會及管治資料 - \[[^]]*(年報|中期/半年度報告)", ps):
+            return "港股定期报告"
+        if re.search(r"上市文件|招股章程", ps):
+            return "港股招股书"
+        return "港股公告"
+    if s == "cninfo":
+        if re.fullmatch(r"\s*\d{4}年(年度报告|半年度报告|第?[一三]季度报告|一季度报告|三季度报告)\s*", pt):
+            return "A股定期报告"
+        return "A股公告"
+    return {"cde": "药审中心附件", "cde_zdyz": "指导原则", "nmpa": "药监局附件",
+            "fda_drug_safety": "FDA附件", "fda_press": "FDA附件"}.get(s, "其他")
+
+
+def decide(kind: str, chan: str, parse_status: str | None) -> dict:
+    """一格的门结论 → 发布状态。"""
+    cell = (kind, chan)
+    base = {"rules": RULES_VERSION, "doc_kind": kind, "channel": CHANNELS.get(chan, chan)}
+    if parse_status != "parsed":
+        return {**base, "status": "失败", "reason": "解析没有出正文（%s）" % (parse_status or "未解析"),
+                "tables": "无"}
+    tables = "过门" if cell in TABLES_PASS else "未过门"
+    if cell in BODY_PASS:
+        return {**base, "status": "过门", "reason": BODY_PASS[cell], "tables": tables}
+    why = BODY_FAIL.get(cell, "这一格还没抽检（份数不够或新通道、新文种）")
+    return {**base, "status": "暂缓", "reason": "正文没过门：" + why, "tables": tables}
+
+
+_GATE_SQL = """
+SELECT v.version_id, v.source_id, v.payload->>'title' AS title,
+       d.status, d.parse_method, d.file_ext,
+       (SELECT p.payload->'facts'->'structured'->>'summary' FROM fabric_attachment_links k
+          JOIN fabric_versions p ON p.version_id=k.parent_version_id
+         WHERE k.attachment_version_id=v.version_id ORDER BY k.created_at LIMIT 1) AS parent_summary,
+       (SELECT p.payload->>'title' FROM fabric_attachment_links k
+          JOIN fabric_versions p ON p.version_id=k.parent_version_id
+         WHERE k.attachment_version_id=v.version_id ORDER BY k.created_at LIMIT 1) AS parent_title
+FROM fabric_versions v
+JOIN LATERAL (SELECT status, parse_method, file_ext FROM derived_clean_text
+              WHERE version_id=v.version_id AND processor_version=:pv
+              ORDER BY attempt DESC LIMIT 1) d ON true
+WHERE v.version_id=ANY(:ids) AND v.payload->'facts'->>'role'='attachment'
+  AND (d.file_ext='.pdf' OR v.payload->'facts'->>'file_ext'='.pdf')
+"""
+
+
+def gates(conn, version_ids) -> dict:
+    """{version_id: 门结论}；只含 PDF 附件（其余版本不归这道门管，不在结果里）。只读。"""
+    from clean import attachment_parse
+
+    ids = list(version_ids)
+    if not ids:
+        return {}
+    rows = conn.execute(text(_GATE_SQL), {"ids": ids, "pv": attachment_parse.PROCESSOR_VERSION}).mappings()
+    return {r["version_id"]: decide(doc_kind(r["source_id"], r["title"], r["parent_summary"], r["parent_title"]),
+                                    channel(r["parse_method"]), r["status"]) for r in rows}
+
+
+def mask_tables(body: str, segments=None) -> str:
+    """表格（连续的 | 开头的行）换成同样长度的标记，每行长度不变：偏移、段落定位都不动。"""
+    if not body or "|" not in body:
+        return body
+    out, offset, left = [], 0, ""
+    in_table = False
+    for line in body.split("\n"):
+        if line.lstrip().startswith("|"):
+            if not in_table:  # 一张表的第一行：标记从这里写起，一行写不下接着写在下一行（换行位置不动）
+                left = TABLE_MARK[:-1] + _page_note(segments, offset) + TABLE_MARK[-1]
+            new, left = left[:len(line)], left[len(line):]
+            line = new + " " * (len(line) - len(new))
+            in_table = True
+        else:
+            in_table = False
+        out.append(line)
+        offset += len(line) + 1
+    return "\n".join(out)
+
+
+def _page_note(segments, offset) -> str:
+    for s in segments or []:
+        if s.get("page") and s.get("start", 0) <= offset < s.get("end", 0) + 2:
+            return "，见原件第 %s 页" % s["page"]
+    return ""
+
+
+def apply(gate: dict | None, body: str, segments=None) -> str | None:
+    """按门结论给出可以送出去的正文：不归门管 → 原样；过门 → 表格没过的遮掉表格；暂缓、失败 → None（不送）。"""
+    if gate is None:
+        return body
+    if gate["status"] != "过门":
+        return None
+    return body if gate["tables"] == "过门" else mask_tables(body, segments)
+
+
+HELD_STATE = "held_by_parse_gate"
+
+
+def screen(result: dict, *, nested: bool) -> dict:
+    """接口出口（/clean-text nested=True、/derived-text nested=False）：给 PDF 附件的每一项标上 parse_gate；
+    暂缓、失败的改成 state=held_by_parse_gate、去掉正文和段落（抽取拿不到）；过门的遮掉没过门的表格（偏移不变）。"""
+    from store.records import fabric_engine
+
+    versions = result.get("versions") or {}
+    ids = [v for v, e in versions.items() if e.get("state") == "processed"]
+    if not ids:
+        return result
+    with fabric_engine().begin() as conn:
+        conn.execute(text("SET LOCAL statement_timeout = '5000ms'"))
+        found = gates(conn, ids)
+    for version_id, gate in found.items():
+        entry = versions[version_id]
+        entry["parse_gate"] = gate
+        holder = entry.get("clean") if nested else entry
+        if holder is None:
+            continue
+        if gate["status"] != "过门":
+            entry["state"] = HELD_STATE
+            for key in ("text", "segments", "text_sha256"):
+                holder.pop(key, None)
+            if "quality" in entry:
+                entry["quality"] = {"level": "隔离", "basis": "parse_gate"}
+        elif gate["tables"] != "过门" and holder.get("text"):
+            holder["text"] = mask_tables(holder["text"], holder.get("segments"))
+    result["parse_gate_rules"] = RULES_VERSION
+    result.setdefault("limitations", []).append(
+        "PDF 附件过 PDF 解析质量门（" + RULES_VERSION + "）：state=held_by_parse_gate 是这一文种和解析通道还没过门"
+        "（暂缓）或解析失败，正文不给；表格没过门的，表格那几行换成同样长度的标记。原件照常从 /versions/{id}/raw 回看")
+    return result
+
+
+def summary(conn) -> dict:
+    """家底：门的规则和每格（文种 × 通道 × 发布状态）有多少份 PDF 附件。只读。"""
+    from clean import attachment_parse
+
+    rows = conn.execute(text("""
+        SELECT v.source_id, v.payload->>'title' AS title, d.status, d.parse_method,
+               (SELECT p.payload->'facts'->'structured'->>'summary' FROM fabric_attachment_links k
+                  JOIN fabric_versions p ON p.version_id=k.parent_version_id
+                 WHERE k.attachment_version_id=v.version_id ORDER BY k.created_at LIMIT 1) AS parent_summary,
+               (SELECT p.payload->>'title' FROM fabric_attachment_links k
+                  JOIN fabric_versions p ON p.version_id=k.parent_version_id
+                 WHERE k.attachment_version_id=v.version_id ORDER BY k.created_at LIMIT 1) AS parent_title
+        FROM (SELECT DISTINCT ON (version_id) version_id, status, parse_method FROM derived_clean_text
+              WHERE processor_version=:pv AND file_ext='.pdf' ORDER BY version_id, attempt DESC) d
+        JOIN fabric_versions v ON v.version_id=d.version_id AND v.is_demo=false
+    """), {"pv": attachment_parse.PROCESSOR_VERSION}).mappings().all()
+    cells: dict = {}
+    for r in rows:
+        g = decide(doc_kind(r["source_id"], r["title"], r["parent_summary"], r["parent_title"]),
+                   channel(r["parse_method"]), r["status"])
+        key = (g["doc_kind"], g["channel"])
+        cell = cells.setdefault(key, {"doc_kind": g["doc_kind"], "channel": g["channel"],
+                                      "过门": 0, "暂缓": 0, "失败": 0, "tables": g["tables"], "reason": None})
+        cell[g["status"]] += 1
+        if g["status"] != "失败":
+            cell["reason"] = g["reason"]
+            cell["tables"] = g["tables"]
+    return {"rules": RULES_VERSION, "conclusion": "/data/docs/开发线-2号/PDF门/结论.md",
+            "meaning": {"过门": "解析正文送知识库、给抽取；表格没过门的表格遮掉",
+                        "暂缓": "解析结果不送知识库、不给抽取；原件照常能回看（/versions/{id}/raw）",
+                        "失败": "解析没有出正文；原件照常能回看"},
+            "cells": sorted(cells.values(), key=lambda c: (c["doc_kind"], c["channel"]))}
