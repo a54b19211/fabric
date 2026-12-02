@@ -408,13 +408,20 @@ def cleaning(conn) -> dict:
 # ---------------------------------------------------------------- ④ 下游消费
 
 
-def atlas_counts() -> dict | None:
-    try:
-        with urllib.request.urlopen(ATLAS_COUNTS_URL, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception as exc:  # noqa: BLE001
-        print(f"ledger: atlas counts unreadable: {type(exc).__name__}", file=sys.stderr)
-        return None
+def atlas_counts(tries: int = 3, wait: float = 10.0) -> dict | None:
+    """对象册接口的计数（只读、不要口令）。它自己每条查询 2 秒封顶，忙的时候会回错：隔一会儿再问，最多 tries 次。不走代理。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    last = None
+    for attempt in range(tries):
+        try:
+            with opener.open(ATLAS_COUNTS_URL, timeout=30) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            last = type(exc).__name__
+            if attempt < tries - 1:
+                time.sleep(wait)
+    print(f"ledger: atlas counts unreadable: {last}", file=sys.stderr)
+    return None
 
 
 def atlas_by_source(conn, path: str, max_age_hours: float = 30) -> dict:
