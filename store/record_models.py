@@ -189,6 +189,27 @@ class VersionRecord(Model):
     migration: dict[str, Any] | None = None  # 按旧编号读 legacy 版本时附上它迁成了什么（不存进版本）
     document_evidence: dict[str, Any] | None = None  # fetch/document_evidence.py：材料性质、全文、文档关联
 
+    @model_validator(mode="before")
+    @classmethod
+    def _pubmed_labels_from_raw(cls, data):
+        """PubMed 文章的标签（facts.labels，如“临床前/动物实验”）按原件现算，和存版本时同一个函数
+        （fetch.projection.pubmed_labels）：2026-12-02 以前存的版本 facts 里没有它，读出来也带上；规则改了，老新版本一致。
+        不写库：库里的版本原样不动。"""
+        if not (isinstance(data, dict) and data.get("source_id") == "pubmed"
+                and data.get("raw_media_type") == "application/xml" and isinstance(data.get("facts"), dict)
+                and data["facts"].get("role") != "attachment" and isinstance(data.get("raw_content"), str)):
+            return data
+        from fetch.projection import PUBMED_LABEL_LOCATOR, pubmed_labels_of
+
+        labels = pubmed_labels_of(data["raw_content"])
+        if labels is None:
+            return data
+        locators = data.get("field_locators")
+        if isinstance(locators, dict):
+            locators = {**locators, "labels": PUBMED_LABEL_LOCATOR}
+        return {**data, "facts": {**data["facts"], "labels": labels},
+                **({"field_locators": locators} if locators is not None else {})}
+
 
 class ArchiveRecord(Model):
     """一条原件：来源记录号、记录类型、原文（JSON 或 XML 文本）。"""

@@ -124,10 +124,12 @@ def test_roche_daily_increment_reads_only_the_first_page(monkeypatch, listing, p
 
 # ——PubMed——
 
-def _article(pmid, mesh=()):
+def _article(pmid, mesh=(), types=("Journal Article",)):
     heads = "".join(f"<MeshHeading><DescriptorName>{m}</DescriptorName></MeshHeading>" for m in mesh)
+    kinds = "".join(f"<PublicationType>{t}</PublicationType>" for t in types)
     return (f'<PubmedArticle><MedlineCitation><PMID Version="1">{pmid}</PMID><Article><ArticleTitle>T {pmid}</ArticleTitle>'
-            f"<Abstract><AbstractText>A {pmid}.</AbstractText></Abstract></Article>"
+            f"<Abstract><AbstractText>A {pmid}.</AbstractText></Abstract>"
+            f"<PublicationTypeList>{kinds}</PublicationTypeList></Article>"
             f"{'<MeshHeadingList>' + heads + '</MeshHeadingList>' if heads else ''}</MedlineCitation>"
             f'<PubmedData><ArticleIdList><ArticleId IdType="pubmed">{pmid}</ArticleId></ArticleIdList></PubmedData></PubmedArticle>')
 
@@ -176,15 +178,37 @@ def test_an_efetch_that_keeps_missing_an_article_is_retried_then_skipped_and_cou
     assert json.loads(batch["next_continuation"]["cursor"]) == {"i": 3, "a": 0}
 
 
-@pytest.mark.parametrize("mesh, labels", [
-    (("Animals", "Mice", "Neoplasms"), [PRECLINICAL_ANIMAL]),
-    (("Animals", "Humans"), []),
-    ((), []),  # 还没标引：判不出，不打
+@pytest.mark.parametrize("mesh, types, labels", [
+    (("Animals", "Mice", "Neoplasms"), ("Journal Article",), [PRECLINICAL_ANIMAL]),
+    (("Animals", "Humans", "Cell Line, Tumor"), ("Journal Article",), [PRECLINICAL_ANIMAL]),  # 人源细胞不影响
+    (("Animals", "Humans"), ("Journal Article", "Review"), []),  # 综述
+    (("Animals", "Humans"), ("Clinical Trial, Phase I",), []),  # 临床试验
+    (("Animals",), ("Case Reports",), []),
+    (("Humans",), ("Journal Article",), []),
+    ((), ("Journal Article",), []),  # 还没标引：判不出，不打
 ])
-def test_pubmed_animal_only_articles_are_labelled_not_dropped(mesh, labels):
-    item = ArchiveRecord(source_record_id="9", record_kind="document", raw_content=_article("9", mesh),
+def test_pubmed_preclinical_articles_are_labelled_not_dropped(mesh, types, labels):
+    item = ArchiveRecord(source_record_id="9", record_kind="document", raw_content=_article("9", mesh, types),
                          raw_media_type="application/xml")
     assert project_record("pubmed", item)["facts"]["labels"] == labels
+
+
+def test_old_pubmed_versions_get_the_label_when_read_from_the_raw_with_the_same_rule():
+    from datetime import datetime, timezone
+
+    from store.record_models import VersionRecord
+
+    raw = _article("9", ("Animals", "Rats"))
+    projected = project_record("pubmed", ArchiveRecord(source_record_id="9", record_kind="document", raw_content=raw,
+                                                       raw_media_type="application/xml"))
+    old_facts = {k: v for k, v in projected["facts"].items() if k != "labels"}  # 12-02 以前存的版本没有 labels
+    now = datetime.now(timezone.utc)
+    record = VersionRecord.model_validate({
+        "source_id": "pubmed", "source_record_id": "9", "version_id": "a" * 64, "record_kind": "document",
+        "is_demo": False, "title": "T 9", "raw_content": raw, "raw_media_type": "application/xml", "raw_sha256": "b" * 64,
+        "clean_text": "T 9", "facts": old_facts, "field_locators": {}, "first_seen_at": now, "received_at": now,
+        "availability_proof": {"kind": "unverified"}, "published_seq": 1})
+    assert record.facts["labels"] == [PRECLINICAL_ANIMAL] and "labels" in record.field_locators
 
 
 def test_orangebook_file_records_carry_drug_name_and_manufacturer():

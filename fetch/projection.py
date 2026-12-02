@@ -420,16 +420,37 @@ def _project_external_archive(item, data) -> dict:
     )
 
 
-PRECLINICAL_ANIMAL = "临床前/动物实验"  # PubMed 文章标签：主题词有 Animals、没有 Humans（_pubmed_labels）
+PRECLINICAL_ANIMAL = "临床前/动物实验"  # PubMed 文章标签（pubmed_labels）
+# “临床前/动物实验”的判法（2026-12-02 项目经理定，可读的三条，同时满足才打）：
+#   1. 主题词（MeSH）里有 Animals；
+#   2. 出版类型不是临床试验、人群研究或个案报告（CLINICAL_TYPES，按开头比：Clinical Trial 含各期、方案）；
+#   3. 出版类型不是综述、系统综述、荟萃分析，也不是评论、社论、来信这类非研究文稿（REVIEW_TYPES）。
+#   用了人源细胞、人体组织（主题词同时有 Humans）不影响。还没标引（没有主题词）的新稿不打：判不出不猜。
+CLINICAL_TYPES = ("Clinical Trial", "Randomized Controlled Trial", "Controlled Clinical Trial", "Pragmatic Clinical Trial",
+                  "Adaptive Clinical Trial", "Equivalence Trial", "Clinical Study", "Observational Study", "Multicenter Study",
+                  "Twin Study", "Case Reports")
+REVIEW_TYPES = ("Review", "Systematic Review", "Scoping Review", "Meta-Analysis", "Editorial", "Comment", "Letter", "News",
+                "Published Erratum", "Retraction Notice")
 PUBMED_LABEL_LOCATOR = {"xpath": "./MedlineCitation/MeshHeadingList/MeshHeading/DescriptorName",
-                        "transform": "animals_without_humans_label"}
+                        "transform": "preclinical_animal_rule"}
 
 
-def _pubmed_labels(root) -> list[str]:
-    """临床前/动物实验（2026-12-02）：动物实验不排除，只打标签。MEDLINE 已标引的文章，主题词里有 Animals、没有 Humans 的
-    是只做了动物（含体外）的研究；还没标引的新稿没有主题词，不打（判不出不猜）。"""
+def pubmed_labels(root) -> list[str]:
+    """一篇 PubMed 原件（PubmedArticle 的 XML 根）的标签。存版本时（_project_pubmed）和读的时候（store.record_models，
+    老版本按原件现算）用的都是这一个函数。"""
     mesh = {(node.text or "").strip() for node in root.findall(PUBMED_LABEL_LOCATOR["xpath"])}
-    return [PRECLINICAL_ANIMAL] if "Animals" in mesh and "Humans" not in mesh else []
+    types = [(node.text or "").strip() for node in root.findall("./MedlineCitation/Article/PublicationTypeList/PublicationType")]
+    clinical = any(t.startswith(CLINICAL_TYPES) for t in types)
+    review = any(t in REVIEW_TYPES for t in types)
+    return [PRECLINICAL_ANIMAL] if "Animals" in mesh and not clinical and not review else []
+
+
+def pubmed_labels_of(raw_xml: str) -> list[str] | None:
+    """读的时候用：原件文本 → 标签；原件解析不了返回 None（不改原样）。"""
+    try:
+        return pubmed_labels(ET.fromstring(raw_xml))
+    except ET.ParseError:
+        return None
 
 
 def _project_pubmed(item):
@@ -475,7 +496,7 @@ def _project_pubmed(item):
         "doi": ids.get("doi"),
         "pmcid": ids.get("pmc"),
         "correction_links": corrections,
-        "labels": _pubmed_labels(root),
+        "labels": pubmed_labels(root),
     }
     locators = {
         "pmid": {"xpath": "./MedlineCitation/PMID"},
