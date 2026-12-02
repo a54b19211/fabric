@@ -44,6 +44,12 @@ PARSE_ENDED = {"completed", "failed", "cancelled"}
 MAX_TARGETS = 32  # 索引目标（来源 → 知识库）的个数上限：十个知识库、二十几个来源
 # 这些来源的记录本身只是列表里的一行（标题、日期、文件链接），内容全在附件 PDF 里：只有附件的正文进知识库
 LIST_ROW_SOURCES = frozenset({"hkex", "hkex_reports", "cninfo", "cde_xxgk", "cde_gs"})
+# 主人定的刹车（2026-12-03）：PDF 来的正文暂不进知识库，等 PDF 解析质量报告交出、产品认过再放。
+# “PDF 来的”＝这个版本有一行从 .pdf 文件解析出的正文（附件解析层，含沿用同一文件的结果）；附件正文再经清洗的
+# （attachment_with_parent）也算。入队、补名额、上传三处都按它挡：一篇也不进。放开要改这里并经评审。
+HOLD_PDF_TEXT = True
+_PDF_VERSIONS = ("SELECT DISTINCT version_id FROM derived_clean_text "
+                 "WHERE version_id=ANY(:ids) AND lower(file_ext)='.pdf'")
 
 
 class IndexTarget(Model):
@@ -98,6 +104,13 @@ JOIN LATERAL (SELECT processor_version,text,text_sha256,locator_kind,segments FR
 WHERE p.version_id=ANY(:ids) AND p.processor_version=:profile AND p.text_processor_version=ANY(:texts)
 ORDER BY p.version_id,p.created_at DESC
 """
+
+
+def pdf_versions(conn, version_ids):
+    """这些版本里正文来自 PDF 的（HOLD_PDF_TEXT 关掉时为空集）。"""
+    if not HOLD_PDF_TEXT or not version_ids:
+        return set()
+    return {v for (v,) in conn.execute(text(_PDF_VERSIONS), {"ids": list(version_ids)})}
 
 
 def current_artifacts(conn, version_ids):
@@ -324,6 +337,8 @@ def enqueue_versions(conn, version_ids, *, configured=None, sampling=False):
     if not wanted:
         return 0
     artifacts = {v: a for v, a in current_artifacts(conn, version_ids).items() if a["body"].strip()}
+    held = pdf_versions(conn, artifacts)
+    artifacts = {v: a for v, a in artifacts.items() if v not in held}
     if not artifacts:
         return 0
     found = _identifiers(conn, artifacts)
@@ -381,6 +396,8 @@ WHERE v.source_id=:source AND v.is_demo=:demo AND v.record_kind<>'graph'
               WHERE p.version_id=v.version_id AND p.processor_version=:profile AND d.status='parsed' AND d.chars>0)
   AND NOT EXISTS (SELECT 1 FROM index_publications i WHERE i.target_id=:t AND i.source_record_id=v.source_record_id
                   AND i.state<>'disabled')
+  AND NOT (:hold_pdf AND EXISTS (SELECT 1 FROM derived_clean_text a WHERE a.version_id=v.version_id
+                                 AND lower(a.file_ext)='.pdf'))
 ORDER BY v.payload->'source_published_at'->>'value' DESC NULLS LAST, v.published_seq DESC
 LIMIT :n
 """
@@ -396,7 +413,7 @@ def _sample_newest(conn, target, batch_size):
         return 0
     ids = conn.execute(text(_NEWEST_UNSAMPLED), {
         "source": target.source_id, "demo": target.is_demo, "t": target.key(), "profile": profile.PROCESSOR_VERSION,
-        "n": min(batch_size, room)}).scalars().all()
+        "n": min(batch_size, room), "hold_pdf": HOLD_PDF_TEXT}).scalars().all()
     return enqueue_versions(conn, ids, configured=[target], sampling=True) if ids else 0
 
 
@@ -565,6 +582,8 @@ def _never_created(row):
 def _publish(row, client):
     """该在的一条：先向桥接查回执（发过而没收到回执的不重复裸传），还没绑定就上传，再按回执定状态。"""
     with records.fabric_engine().begin() as conn:
+        if pdf_versions(conn, [row["version_id"]]):  # 入队时已挡；这里再挡一次，万一是刹车前入的队
+            return _stopped("index_pdf_held", "PDF 来的正文暂不进知识库（等 PDF 解析质量报告和产品认可），原件与清洗产物保留")
         full = _artifact_text(conn, row["version_id"], row["artifact_key"]) or ""
     content = index_pieces.content(full, row["piece"]) if row["piece"] else full
     if not content.strip():
