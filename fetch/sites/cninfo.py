@@ -9,8 +9,12 @@
   - PDF：http://static.cninfo.com.cn/ + 列表行的 adjunctUrl；announcementTime 是北京时间零点的毫秒时间戳。
 一家公司一组（fetch.site_crawler 的分组读取，同港交所）：每家开头 GroupStart，再 GroupInfo（站上总数），再一条公告一条记录，
 PDF 作附件。回填翻到底；日常（api["daily"]）每家只读最新一页。
+标题预筛（产品 12-02，fetch/sites/cninfo_titles.py）：程序性公告（治理、理财、担保、法律意见书、股份变动……）照存公告本身、
+PDF 网址照记，但不挂附件：PDF 不下载、不进附件解析；这种记录的原始字段里多 title_screen="procedural" 和中的词 title_screen_word
+（实质公告的记录和以前一样，不加栏，重读不出新版本）。
+api["screen_titles"] 设 False 就全部照旧带 PDF。
 礼貌：列表、股票清单、PDF 共用 cninfo.com.cn 一个限速门（fetch/catalog.py，5 秒），不并发；回填只在北京 22:00–次日 07:00
-（ops/recollect.py WINDOWS）。403、412、429、验证页（回的不是 JSON）、PDF 位置回了网页：立即停（site_refused），不换读法。
+（ops/recollect.py WINDOWS；按名单补采 ops/cninfo_by_list.py 同一个时段）。403、412、429、验证页（回的不是 JSON）、PDF 位置回了网页：立即停（site_refused），不换读法。
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import httpx
 from loguru import logger
 
 from fetch import listed, transport
+from fetch.sites import cninfo_titles
 from store.record_models import FabricError, GroupInfo, GroupStart, ItemUnreadable
 
 SITE_KEY = "cninfo"
@@ -64,17 +69,22 @@ def _parse_row(row: dict, company: dict, api: dict) -> dict:
     announcement_id = str(row.get("announcementId") or "")
     adjunct = (row.get("adjunctUrl") or "").strip()
     pdf_url = api["pdf_base"] + adjunct.lstrip("/") if adjunct else ""
+    title = _plain(row.get("announcementTitle"))
+    kind, word = cninfo_titles.screen(title) if api.get("screen_titles", True) else (cninfo_titles.SUBSTANCE_KIND, "")
+    attach = bool(pdf_url) and kind == cninfo_titles.SUBSTANCE_KIND  # 程序性公告：PDF 网址照记，不挂附件（不下载、不解析）
     return {
         **row,
         "record_key": f"{company['code']}:{announcement_id}",
-        "title": _plain(row.get("announcementTitle")),
+        "title": title,
         "publish_date": _day(row.get("announcementTime")),
         "stock_code": str(company["code"]),
         "stock_name": row.get("secName") or "",
         "announcement_id": announcement_id,
         "announcement_time": _day(row.get("announcementTime")),
         "pdf_url": pdf_url,
-        "attachment_links": [{"url": pdf_url, "name": f"{announcement_id}.PDF"}] if pdf_url else [],
+        "attachment_links": [{"url": pdf_url, "name": f"{announcement_id}.PDF"}] if attach else [],
+        # 程序性的才多这两栏：实质公告的记录和预筛以前一个字不差，重读不出新版本
+        **({"title_screen": kind, "title_screen_word": word} if kind == cninfo_titles.PROCEDURAL_KIND else {}),
     }
 
 
@@ -230,6 +240,7 @@ CONFIG = {
         "to_date": "",  # 空 = 读取当天（北京时间）
         "page_size": 30,
         "companies": None,  # 每次读取时从 fetch.listed.cninfo_companies() 取（M46 的名单；没有名单就抛 listed_missing）
+        "screen_titles": True,  # 标题预筛：程序性公告不挂 PDF（fetch/sites/cninfo_titles.py）
     },
     "uid_field": "record_key",
     "extra_fields": {"stock_code": "stock_code", "stock_name": "stock_name", "org_id": "orgId", "announcement_id": "announcement_id",
