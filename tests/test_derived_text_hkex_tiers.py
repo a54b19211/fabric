@@ -77,6 +77,7 @@ def test_pending_conditions_per_lane():
     assert "cloud_too_many_pages" in cloud and "cloud_too_many_pages" not in text_lane + ocr  # 云端超页的只留给 ocr
     assert "d.attempt>=:max_attempts" in cloud and "d.attempt>=:max_attempts" in text_lane
     assert "d.attempt>=:max_attempts" not in ocr and '"mineru:%' in ocr  # ocr 只数自部署 MinerU 自己的失败
+    assert "'.pdf'" in ocr and "'.pdf'" not in cloud + text_lane  # ocr 只领 PDF，Word/Excel 不送自部署 MinerU
     assert "status='failed')" in dt._pending("ocr", True) and "status='failed')" not in ocr
     assert dt._shard_sql(None) == "" and ":shard_n" in dt._shard_sql((1, 4))
     assert dt._params(["hkex"], 60, [], (1, 4))["shard_k"] == 1

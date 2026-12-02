@@ -65,7 +65,8 @@ def _pending(lane, fresh):
     fresh：从没失败过的（先领这些，反复失败的排后面，不头阻塞）。"""
     out = """NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
                             AND (d.status<>'failed' OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))"""
-    if lane == "ocr":
+    if lane == "ocr":  # 只领 PDF：Word、Excel 等走本机读法和云端（常驻服务），不送自部署 MinerU（它会回 4xx）
+        out += " AND lower(coalesce(v.payload->'facts'->>'file_ext', '')) = '.pdf'"
         out += """ AND (SELECT count(*) FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
                         AND d.status='failed' AND d.parse_attempts::text LIKE '%"mineru:%') < :max_attempts"""
     else:
