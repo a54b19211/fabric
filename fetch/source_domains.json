@@ -28,6 +28,7 @@
     {"source": "cde", "name": "药审中心工作动态、政策法规和政务新闻", "domains": ["监管", "内参和决策咨询", "药学"], "questions": [15, 25, 34], "pharmacy": ["药事管理"]},
     {"source": "nmpa", "name": "国家药监局公告、法规、征求意见、政策解读、飞行检查、中药品种保护", "domains": ["产业", "监管", "药学", "内参和决策咨询"], "questions": [4, 5, 19, 23, 25, 34, 38], "pharmacy": ["质量", "药事管理", "中药"]},
     {"source": "fda_crl", "name": "美国药监局完整回应函", "domains": ["金融", "监管", "药学"], "questions": [10, 24], "pharmacy": ["质量"]},
+    {"source": "fda_warning_letters", "name": "美国药监局警告信", "domains": ["产业", "金融", "监管", "药学"], "questions": [10, 23, 34], "pharmacy": ["质量"]},
     {"source": "fda_api_enforcement", "name": "美国药品召回", "domains": ["产业", "金融", "监管", "药学"], "questions": [5, 10, 23], "pharmacy": ["质量"]},
     {"source": "fda_press", "name": "美国药监局新闻稿", "domains": ["监管", "内参和决策咨询"], "questions": [15, 19, 24], "pharmacy": []},
     {"source": "fda_drug_safety", "name": "美国药监局药品安全通讯", "domains": ["药学", "监管"], "questions": [36], "pharmacy": ["临床药学"]},
