@@ -135,8 +135,10 @@ def processes() -> dict[int, str]:
     return found
 
 
-def running(cmdlines: dict[int, str], needle: str) -> bool:
-    return any(needle in line and "ledger" not in line for line in cmdlines.values())
+def running(cmdlines: dict[int, str], needle) -> bool:
+    """有没有进程的命令行里带这段字（给一张单就是任一段）；总账自己、测试和编辑器不算。"""
+    needles = [needle] if isinstance(needle, str) else list(needle)
+    return any(n in line and "ledger" not in line and "pytest" not in line for line in cmdlines.values() for n in needles)
 
 
 _STAMP = re.compile(r"^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")

@@ -14,7 +14,7 @@
      "extra_logs": ["/data/tmp/recollect-20261202-hkex.log"]},
     {"name": "世卫国际临床试验登记平台分段重导", "source": null, "kind": "ictrp", "pidfile": "/data/tmp/ictrp-pm/run_slices.pid",
      "log": "/data/tmp/ictrp-pm/run_slices.log", "ledger": "/data/reference/ictrp/slices-20261202/00-slices.jsonl"},
-    {"name": "巨潮 A 股公告回填（只在北京时间 22 点到次日 7 点读）", "source": "cninfo", "kind": "cninfo", "match": "cninfo",
+    {"name": "巨潮 A 股公告回填（只在北京时间 22 点到次日 7 点读）", "source": "cninfo", "kind": "cninfo", "match": ["recollect.py cninfo", "backfill_source.py cninfo"],
      "log_glob": "/data/tmp/cninfo-backfill-*.log", "window_hours": [22, 7]}
   ]
 }
