@@ -4,6 +4,9 @@
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py <名单文件>                   读（只在北京 22:00–次日 07:00）
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py <名单文件> --batch-size 30 --batch 2   全量名单分批：第 2 批（第 31–60 家）
 
+每晚怎么跑（总账 ops/ledger.py 按这两个位置看"今晚名单补采有没有跑"）：名单放 /data/reference/cninfo-lists/<名字>.txt，
+  输出写 /data/tmp/cninfo-by-list/run-<北京日期>.log，例如
+  FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py /data/reference/cninfo-lists/key30.txt > /data/tmp/cninfo-by-list/run-20261203.log 2>&1
 名单文件：一行一家，写 6 位股票代码（后面可以跟名称，用空白、逗号或制表符隔开），或者只写公司名称；# 开头的行不算。
   只写名称的，按 Atlas 上市药企名单（本机只读接口，全称或简称）和采集用的上市药企清单（fetch/listed.py 读的那份）里的整名认；
   认不出的列在 --plan 里，不猜，读的时候跳过。

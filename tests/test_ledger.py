@@ -88,3 +88,35 @@ def test_the_status_card_is_five_chinese_columns_without_internal_ids():
                           "cleaning": {**led["cleaning"], "docs_total": 1, "clean_failed": 0, "attachments_failed_out": 0, "attachments": []},
                           "originals": {**led["originals"], "current": 1, "sources": []}})
     assert "【红灯】正文清洗失败 1 份" in md and "## ⑤" in md and "还没做到" in md
+
+
+def _cninfo_task(tmp_path):
+    return {"name": "巨潮", "match": ["cninfo_by_list.py"], "list_glob": str(tmp_path / "lists" / "*.txt"),
+            "log_glob": str(tmp_path / "run-*.log"), "window_hours": [22, 7]}
+
+
+CFG = {"error_pattern": "Traceback", "stale_minutes": 30}
+IN_WINDOW = datetime(2026, 12, 3, 16, 0, tzinfo=timezone.utc)  # 北京 12-04 00:00
+
+
+def test_cninfo_without_a_list_waits_for_it_and_is_not_red(tmp_path):
+    out = ledger.task_cninfo(_cninfo_task(tmp_path), CFG, {}, IN_WINDOW, {})
+    assert out["progress"].startswith("等名单") and out["red"] == []
+
+
+def test_cninfo_with_a_list_is_red_when_the_by_list_run_is_not_running_in_the_window(tmp_path):
+    import os
+
+    (tmp_path / "lists").mkdir()
+    (tmp_path / "lists" / "key30.txt").write_text("600276\n", encoding="utf-8")
+    task = _cninfo_task(tmp_path)
+    assert ledger.task_cninfo(task, CFG, {}, IN_WINDOW, {})["red"] == ["有名单，名单补采还没跑过"]
+    log = tmp_path / "run-20261203.log"
+    log.write_text('{"companies": 30, "read": 30, "skipped_done": 0, "unresolved": [], "new": 812, "stopped": "outside_window"}\n',
+                   encoding="utf-8")
+    old = (IN_WINDOW - timedelta(hours=17)).timestamp()
+    os.utime(log, (old, old))
+    out = ledger.task_cninfo(task, CFG, {}, IN_WINDOW, {})
+    assert out["red"] == ["现在在读取时段里，名单补采没在跑"] and "到点停" in out["progress"]
+    running = ledger.task_cninfo(task, CFG, {1: "python ops/cninfo_by_list.py /data/reference/cninfo-lists/key30.txt"}, IN_WINDOW, {})
+    assert running["alive"] and running["red"] == []

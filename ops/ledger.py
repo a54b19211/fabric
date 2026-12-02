@@ -298,37 +298,52 @@ def task_ictrp(task: dict, cfg: dict, now: datetime) -> dict:
     return out
 
 
+def _by_list_summary(log: str) -> dict | None:
+    """名单补采日志（ops/cninfo_by_list.py 的输出）的收尾一行 {"companies", "read", "new", "stopped", ...}；没有是 None。"""
+    for line in reversed(read_tail(log)[-400:]):
+        if line.startswith('{"companies"'):
+            try:
+                return json.loads(line)
+            except ValueError:
+                return None
+    return None
+
+
 def task_cninfo(task: dict, cfg: dict, cmdlines: dict, now: datetime, new_24h: dict) -> dict:
-    out = {"name": task["name"], "red": [], "alive": running(cmdlines, task["match"])}
-    logs = sorted(glob.glob(task["log_glob"]), key=os.path.getmtime)
+    """巨潮按名单补采（12-02 项目经理定：原来的 54 家回填不续跑、不扩名单）：名单目录里还没有名单就是"等名单"，不亮灯；
+    有了名单，看今晚（北京 22–07 点）名单补采有没有跑。"""
+    out = {"name": task["name"], "red": [], "alive": running(cmdlines, task["match"]),
+           "rate": f"库里近 24 小时新增 {new_24h.get('cninfo', 0):,} 条", "eta": "按名单读到底；巨潮不给全站总数"}
+    lists = sorted(glob.glob(task["list_glob"]))
+    if not lists:
+        out["progress"] = f"等名单（主人的重点企业名单放进 {os.path.dirname(task['list_glob'])}/ 以后每晚按名单补采）"
+        return out
     start, end = task["window_hours"]
     hour = now.astimezone(BEIJING).hour
     in_window = hour >= start or hour < end
+    logs = sorted(glob.glob(task["log_glob"]), key=os.path.getmtime)
     if not logs:
-        out.update(progress="没有日志", rate="—", eta="—")
-        out["red"].append("找不到回填日志")
+        out["progress"] = f"名单 {len(lists)} 份，还没有补采日志"
+        if not out["alive"]:
+            out["red"].append("有名单，名单补采还没跑过")
         return out
     log = logs[-1]
     modified = datetime.fromtimestamp(os.path.getmtime(log), timezone.utc)
-    last = None
-    for line in reversed(read_tail(log)[-200:]):
-        if line.startswith("{\"watch_id\""):
-            try:
-                last = json.loads(line)
-            except ValueError:
-                pass
-            break
-    out["progress"] = (f"上一轮停在 {last.get('segments')} 段，库里 {last.get('stored', 0):,} 条（{'到点停' if last.get('stopped_reason') == 'outside_window' else last.get('stopped_reason') or last.get('state')}）"
-                       if last else "日志里没有收尾那一行") + f"；日志最后写于北京 {modified.astimezone(BEIJING):%m-%d %H:%M}"
-    out["rate"] = f"库里近 24 小时新增 {new_24h.get('cninfo', 0):,} 条"
-    out["eta"] = "巨潮不给总数，估不出"
+    last = _by_list_summary(log)
+    if last:
+        stopped = {"outside_window": "到点停", None: "读完"}.get(last.get("stopped"), last.get("stopped") or last.get("error"))
+        out["progress"] = (f"上一轮 {last.get('companies', 0)} 家、读 {last.get('read', 0)} 家、跳过已读完 {last.get('skipped_done', 0)} 家，"
+                           f"新增 {last.get('new', 0):,} 个版本（{stopped}）")
+    else:
+        out["progress"] = "日志里没有收尾那一行"
+    out["progress"] += f"；日志最后写于北京 {modified.astimezone(BEIJING):%m-%d %H:%M}"
     errors = log_facts(log, None, cfg["error_pattern"], now)["errors_24h"]
     if errors:
         out["red"].append(f"近 24 小时日志里有 {errors} 处报错")
-    if in_window and not out["alive"] and (now - modified) > timedelta(minutes=cfg["stale_minutes"]):
-        out["red"].append("现在在读取时段里，回填没在跑")
+    if in_window and not out["alive"] and (now - modified) > timedelta(minutes=cfg["stale_minutes"]) and not (last and last.get("read") == 0):
+        out["red"].append("现在在读取时段里，名单补采没在跑")
     elif (now - modified) > timedelta(hours=26):
-        out["red"].append(f"上一次读是 {(now - modified).total_seconds() / 3600:.0f} 小时以前")
+        out["red"].append(f"名单补采上一次跑是 {(now - modified).total_seconds() / 3600:.0f} 小时以前")
     return out
 
 
