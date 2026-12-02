@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly cninfo backfill by company list, 22:10 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 22:10:00 Asia/Shanghai
+Persistent=false
+Unit=datafabric-cninfo-bylist.service
+
+[Install]
+WantedBy=timers.target

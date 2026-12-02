@@ -1,0 +1,19 @@
+[Unit]
+Description=Cninfo (A-share announcements) backfill by a company list, nightly 22:10-07:00 Beijing time
+After=network-online.target
+
+# Installed 12-02 with the project manager's OK (routine run of an approved collection). The list file is
+# CNINFO_BY_LIST_FILE below; change it with `systemctl --user edit datafabric-cninfo-bylist.service`.
+# No list yet: the script prints one "waiting for the list" line and exits 0. The reader itself stops before 07:00;
+# TimeoutStartSec is only a backstop (22:10 + 8h45m = 06:55), and SIGINT lets the current segment be marked interrupted.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/fabric
+Environment=PYTHONUNBUFFERED=1
+Environment=CNINFO_BY_LIST_FILE=/data/reference/cninfo-lists/key30.txt
+ExecStart=/data/projects/fabric/ops/cninfo_by_list_nightly.sh
+SuccessExitStatus=3
+TimeoutStartSec=31500
+KillSignal=SIGINT
+UMask=0077

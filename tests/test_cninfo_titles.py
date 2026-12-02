@@ -124,3 +124,24 @@ def test_the_list_file_is_the_collector_format_and_its_name_is_its_fingerprint(t
     monkeypatch.setenv(listed.ENV, str(path))
     assert digest in path.name and [c["code"] for c in listed.cninfo_companies()] == ["600276"]
     assert cninfo_by_list.list_file([{"code": "600276", "name_cn": "恒瑞医药", "exchange": "SSE"}])[1] == digest
+
+
+def test_a_segment_that_would_run_past_seven_is_not_started():
+    from datetime import datetime, timezone
+
+    utc = timezone.utc
+    assert cninfo_by_list.leg_fits(datetime(2026, 12, 3, 14, 10, tzinfo=utc), 120)  # 北京 22:10
+    assert cninfo_by_list.leg_fits(datetime(2026, 12, 3, 22, 50, tzinfo=utc), 120)  # 北京 06:50
+    assert not cninfo_by_list.leg_fits(datetime(2026, 12, 3, 22, 57, tzinfo=utc), 120)  # 北京 06:57：读满就过 07:00
+    assert not cninfo_by_list.leg_fits(datetime(2026, 12, 3, 13, 59, tzinfo=utc), 120)  # 北京 21:59
+
+
+def test_the_nightly_script_without_a_list_just_says_it_waits(tmp_path):
+    import os
+    import subprocess
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "ops" / "cninfo_by_list_nightly.sh"
+    env = {**os.environ, "CNINFO_BY_LIST_FILE": str(tmp_path / "none.txt"), "CNINFO_BY_LIST_LOG_DIR": str(tmp_path / "logs")}
+    done = subprocess.run(["sh", str(script)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0 and done.stdout.startswith("等名单") and not (tmp_path / "logs").exists()

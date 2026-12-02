@@ -4,7 +4,10 @@
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py <名单文件>                   读（只在北京 22:00–次日 07:00）
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py <名单文件> --batch-size 30 --batch 2   全量名单分批：第 2 批（第 31–60 家）
 
-每晚怎么跑（总账 ops/ledger.py 按这两个位置看"今晚名单补采有没有跑"）：名单放 /data/reference/cninfo-lists/<名字>.txt，
+每晚自动跑：用户级定时器 datafabric-cninfo-bylist.timer（北京 22:10）起 ops/cninfo_by_list_nightly.sh，名单文件由服务的
+  环境变量 CNINFO_BY_LIST_FILE 给（单元文件 ops/systemd/datafabric-cninfo-bylist.service；名单不在就打一行"等名单"退出）。
+  一段读满会跨过 07:00 的就不再起这一段，07:00 以前停下。
+手动跑（总账 ops/ledger.py 按这两个位置看"今晚名单补采有没有跑"）：名单放 /data/reference/cninfo-lists/<名字>.txt，
   输出写 /data/tmp/cninfo-by-list/run-<北京日期>.log，例如
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py /data/reference/cninfo-lists/key30.txt > /data/tmp/cninfo-by-list/run-20261203.log 2>&1
 名单文件：一行一家，写 6 位股票代码（后面可以跟名称，用空白、逗号或制表符隔开），或者只写公司名称；# 开头的行不算。
@@ -28,7 +31,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -185,10 +188,15 @@ def list_file(todo: list[dict]) -> tuple[Path, str]:
     return path, digest
 
 
-def window_open() -> bool:
+def window_open(moment=None) -> bool:
     from ops import recollect
 
-    return recollect.window_open(SOURCE, datetime.now(timezone.utc))
+    return recollect.window_open(SOURCE, moment or datetime.now(timezone.utc))
+
+
+def leg_fits(moment, deadline: int) -> bool:
+    """这一段起得了吗：现在在时段里，而且一段读满（deadline 秒，再留 60 秒收尾）时还在时段里——07:00 以前停下，不跨过去。"""
+    return window_open(moment) and window_open(moment + timedelta(seconds=deadline + 60))
 
 
 def run_legs(digest: str, deadline: int) -> dict:
@@ -198,7 +206,7 @@ def run_legs(digest: str, deadline: int) -> dict:
     total = {"new": 0, "same": 0, "unread": 0, "stopped": None}
     continuation, leg = None, 1
     while True:
-        if not window_open():
+        if not leg_fits(datetime.now(timezone.utc), deadline):
             total["stopped"] = "outside_window"
             return total
         run = read_leg(SOURCE, "records", continuation, leg, deadline, f"bylist-{digest}")
