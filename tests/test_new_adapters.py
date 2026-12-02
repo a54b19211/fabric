@@ -66,3 +66,28 @@ def test_rss_reads_rss_and_atom_items_newest_first_and_reports_a_feed_it_cannot_
     assert isinstance(out[0], ItemUnreadable) and out[0].url == "https://c.example/feed"
     assert [(r["title"], r["publish_date"], r["markdown"]) for r in out[1:]] == [
         ("New", "2026-11-13", "# New\n\nShort."), ("Old", "2026-11-11", "# Old\n\nBody one.\n\nTwo.")]
+
+
+def test_openrxiv_leaves_out_the_excluded_categories_and_keeps_the_rest(monkeypatch):
+    paper = {"abstract": "Text.", "date": "2026-11-16", "version": "1"}
+    rows = [{**paper, "doi": f"10.1101/{i}", "title": f"T{i}", "category": c}
+            for i, c in enumerate(["Zoology", "neuroscience", "Scientific Communication and Education", "cancer biology", ""])]
+    body = {"messages": [{"total": len(rows)}], "collection": rows}
+    serve(monkeypatch, {"/details/biorxiv/": body, "/details/medrxiv/": body})
+    api = {"server": "biorxiv", "days": 1, "exclude_categories": biorxiv.EXCLUDED_CATEGORIES}
+    assert [r["title"] for r in biorxiv.iter_openrxiv(api)] == ["T4", "T3", "T1"]  # 接口顺序反过来；没类目的留
+    assert len(list(biorxiv.iter_openrxiv({"server": "medrxiv", "days": 1}))) == 5  # medRxiv 没配排除，全留
+    assert set(biorxiv.EXCLUDED_CATEGORIES) == {
+        "animal behavior and cognition", "ecology", "evolutionary biology", "plant biology", "zoology", "paleontology",
+        "scientific communication and education"}
+
+
+def test_the_pubmed_query_drops_vet_journals_without_asking_for_human_indexing():
+    from fetch import catalog
+
+    query = next(w for w in catalog.WATCHES if w["id"] == "pubmed-drug-trials")["request"]["query"]
+    assert query.startswith(catalog._PUBMED_BASE) and '"Vet Rec"[ta]' in query and '"J Vet Intern Med"[ta]' in query
+    assert "humans[Filter]" not in query and "[sb]" not in query  # 都按标引筛，新稿没标引会被筛掉；veterinary[sb] 已不存在
+    assert not catalog._EXCLUDE_ANIMAL_ONLY and "animals[mh]" not in query  # 动物实验不排除；要排"只标动物"的把开关改 True
+    assert catalog._PUBMED_NO_VET + " NOT (animals[mh] NOT humans[mh])" != query
+    assert '"Med Mycol"[ta]' not in query and len(query) < 4000  # 人用药也读的刊留着；GET 网址不超长

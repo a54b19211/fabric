@@ -255,7 +255,7 @@ class FetchRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")  # 旧任务里存的 is_demo、demo_instance_id 等忽略
     source_id: str = Field(min_length=1, max_length=60)
-    query: str = Field(min_length=1, max_length=500)
+    query: str = Field(min_length=1, max_length=4000)  # PubMed 查询式带兽医刊清单，约 2.6 千字符
     source_record_ids: list[str] = Field(default_factory=list, max_length=100)
     max_records: int = Field(default=10, ge=1, le=100)
     max_pages: int = Field(default=3, ge=1, le=10)

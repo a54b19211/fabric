@@ -20,6 +20,10 @@ from fetch import transport
 from fetch.api_fields import record
 
 SITE_KEY = "biorxiv"
+# 文献收紧（2026-12-02，产品裁定）：bioRxiv 用排除法，这些类目不收，其余都留；medRxiv 全留。
+# 拼写以接口 details 返回的 category 字段为准（小写），2026-12-02 对库里最近一周的稿核过；比较时转小写。
+EXCLUDED_CATEGORIES = ("animal behavior and cognition", "ecology", "evolutionary biology", "plant biology", "zoology",
+                       "paleontology", "scientific communication and education")
 API = "https://api.biorxiv.org/details/{server}/{day}/{day}/{cursor}/json"
 
 
@@ -80,6 +84,7 @@ def _fetch_day(server, day):
 def iter_openrxiv(api):
     """从今天往回，一天一天给出预印本（新的在前）；同一篇在这次读取里只给最新的一版。"""
     server, seen = api["server"], set()
+    excluded = {c.lower() for c in api.get("exclude_categories") or ()}
     today = datetime.now(timezone.utc).date()
     for back in range(api.get("days", 14)):
         for paper in reversed(_day(api, (today - timedelta(days=back)).isoformat())):
@@ -87,6 +92,8 @@ def iter_openrxiv(api):
             if not doi or doi in seen:
                 continue
             seen.add(doi)
+            if (paper.get("category") or "").strip().lower() in excluded:
+                continue  # 已入库的旧稿不删，只是以后不再收这几个类目
             title, abstract = " ".join((paper.get("title") or "").split()), (paper.get("abstract") or "").strip()
             yield record(
                 server, doi, title, paper.get("date"), f"# {title}\n\n{abstract}",
@@ -100,6 +107,6 @@ CONFIG = {
     "name": "bioRxiv",
     "source_type": "api",
     "url_pattern": "biorxiv.org",
-    "api": {"server": "biorxiv", "days": 14, "cache_seconds": 4 * 3600},
+    "api": {"server": "biorxiv", "days": 14, "cache_seconds": 4 * 3600, "exclude_categories": EXCLUDED_CATEGORIES},
     "api_fetcher": iter_openrxiv,
 }

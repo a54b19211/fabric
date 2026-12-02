@@ -326,7 +326,47 @@ _H = 3600
 # 一页 core 结果要 17-32 秒，30 秒期限常常一页都读不完；改成 6 小时一轮、期限 120 秒
 _EPMC = {"records": 100, "seconds": 120, "cadence": 6 * _H}
 _CT_DRUGS = "AREA[StudyType]INTERVENTIONAL AND AREA[InterventionType](DRUG OR BIOLOGICAL OR GENETIC OR COMBINATION_PRODUCT)"
-_PUBMED = '("clinical trial"[Publication Type] OR "drug approval"[MeSH Terms] OR "drug therapy"[MeSH Subheading])'
+# PubMed 查询式（2026-12-02 文献收紧：人用药和疾病，不收兽医；动物实验不排除；新论文没标引也不会被筛掉）。
+# 依据（官方文档，2026-12-02 核过）：
+#   Subset [sb] 的兽医值 veterinary[sb] 2021 年底已从 PubMed 和 NLM Catalog 移除（NLM Technical Bulletin 2021 年 9-10 月号，
+#   https://www.nlm.nih.gov/pubs/techbull/so21/so21_pubmed_queries.html；实测 E-utilities 对 veterinary[sb] 返回 0 并报 phrase not found），不能用。
+#   Species filters（humans[Filter]）按 MEDLINE 标引的 MeSH 筛，没标引的（预印本、等标引的新稿）一并排除
+#   （PubMed Help "Species filters" 一节：https://pubmed.ncbi.nlm.nih.gov/help/），所以不用。
+#   兽医刊：NLM Catalog（E-utilities db=nlmcatalog）里学科 "Veterinary Medicine"[st]、仍在 MEDLINE 收录或在 PMC 的期刊，
+#   清单由 scripts/vet_journals.py 生成，按期刊简称 [ta]（PubMed Help "Journal [ta]"）排除；这条不依赖文章标引，新稿也生效。
+#   兽医出版类型 "Clinical Trial, Veterinary" 等：PubMed Help "Publication Types" 一节同页。
+#   "标了动物、没标人" 用 (animals[mh] NOT humans[mh])：只对已标引的文章生效；没标引的没有 MeSH，不被命中，NOT 之后照留。
+# 清单里人用药也读的刊（Med Mycol、人畜共患病、Zool Res、Rev Sci Tech 等 12 种）人工留下，不排除。
+_VET_JOURNALS = (
+    "Acta Vet Hung", "Acta Vet Scand", "Am J Vet Res", "Anat Histol Embryol", "Anim Health Res Rev",
+    "Anim Reprod Sci", "Anim Sci J", "Animal", "Ann Genet Sel Anim", "Arch Anim Nutr", "Arch Razi Inst",
+    "Aust Vet J", "Avian Dis", "Avian Pathol", "BMC Vet Res", "Br Poult Sci", "Can J Comp Med",
+    "Can J Comp Med Vet Sci", "Can J Vet Res", "Can Vet J", "Dis Aquat Organ", "Domest Anim Endocrinol",
+    "Equine Vet J", "J Am Anim Hosp Assoc", "J Am Vet Med Assoc", "J Anim Breed Genet",
+    "J Anim Physiol Anim Nutr (Berl)", "J Anim Sci", "J Appl Anim Welf Sci", "J Aquat Anim Health",
+    "J Avian Med Surg", "J Comp Pathol", "J Dairy Res", "J Dairy Sci", "J Equine Vet Sci",
+    "J Feline Med Surg", "J S Afr Vet Assoc", "J Small Anim Pract", "J Vet Cardiol", "J Vet Dent",
+    "J Vet Diagn Invest", "J Vet Emerg Crit Care (San Antonio)", "J Vet Intern Med", "J Vet Med Educ",
+    "J Vet Med Sci", "J Vet Pharmacol Ther", "J Vet Sci", "J Wildl Dis", "J Zoo Wildl Med", "Med Vet Entomol",
+    "N Z Vet J", "Onderstepoort J Vet Res", "Pol J Vet Sci", "Poult Sci", "Prev Vet Med",
+    "Reprod Domest Anim", "Res Vet Sci", "Rev Bras Parasitol Vet", "Schweiz Arch Tierheilkd",
+    "Theriogenology", "Tierarztl Prax Ausg G Grosstiere Nutztiere",
+    "Tierarztl Prax Ausg K Kleintiere Heimtiere", "Top Companion Anim Med", "Trop Anim Health Prod",
+    "Vet Anaesth Analg", "Vet Clin North Am Equine Pract", "Vet Clin North Am Exot Anim Pract",
+    "Vet Clin North Am Food Anim Pract", "Vet Clin North Am Small Anim Pract", "Vet Clin Pathol",
+    "Vet Comp Oncol", "Vet Comp Orthop Traumatol", "Vet Dermatol", "Vet Immunol Immunopathol", "Vet Ital",
+    "Vet J", "Vet Med (Praha)", "Vet Med Sci", "Vet Microbiol", "Vet Ophthalmol", "Vet Parasitol",
+    "Vet Parasitol Reg Stud Reports", "Vet Pathol", "Vet Q", "Vet Radiol Ultrasound", "Vet Rec", "Vet Res",
+    "Vet Res Commun", "Vet Surg",
+)
+_PUBMED_BASE = '("clinical trial"[Publication Type] OR "drug approval"[MeSH Terms] OR "drug therapy"[MeSH Subheading])'
+_PUBMED_NO_VET = (_PUBMED_BASE + " NOT (" + " OR ".join(f'"{name}"[ta]' for name in _VET_JOURNALS) + ")"
+                  ' NOT ("Clinical Trial, Veterinary"[pt] OR "Randomized Controlled Trial, Veterinary"[pt]'
+                  ' OR "Observational Study, Veterinary"[pt])')
+# 再加 "标了动物、没标人" 的排除会把大鼠、小鼠的临床前研究一并排掉（2026-12-02 试算：一周 1562 篇里再少 158 篇，样本几乎全是大鼠、小鼠药理），
+# 与"动物实验不排除"相冲，默认不加；产品要加就把它改成 True。
+_EXCLUDE_ANIMAL_ONLY = False
+_PUBMED = _PUBMED_NO_VET + (" NOT (animals[mh] NOT humans[mh])" if _EXCLUDE_ANIMAL_ONLY else "")
 # 定时刷新计划：哪个来源、读什么、多久一轮（fetch/source_refresh.py 读这里；环境变量 DATAFABRIC_WATCHES 给了就用它的）。
 # 一个来源抓不抓 = 这里有它的计划 + 库里两个开关（fabric_sources.read_enabled / fetch_enabled）都开着。
 # 接口站点 query 写 records，网页站点写列表入口（站点配置的 start_urls 之一，一个入口一条计划）。
