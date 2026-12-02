@@ -204,6 +204,21 @@ def test_a_newest_first_cycle_reads_a_few_segments_a_grouped_one_all_its_groups_
         assert far["state"] == "running"
 
 
+def test_a_fill_pass_reads_the_whole_list_not_a_few_segments():
+    """补漏（M39-R12）的一遍要翻到底：读到过底的从新到旧列表平常每周期只读几段，补漏不受这个限制（12-02 目录集）。"""
+    from fetch.catalog import WATCHES
+
+    hymlj = next(w for w in WATCHES if w["id"] == "cde-hymlj")
+    fill = SourceWatch.model_validate({**hymlj, "request": {**hymlj["request"], "fill": True, "page_size": 80}})
+    state = {"request": {"known_stop": 0}, "segments": SEGMENTS_PER_CYCLE + 20, "bottom_reached_at": NOW.isoformat()}
+    _segment_done(fill, state, MORE, NOW)
+    assert state["state"] == "running"
+    plain = SourceWatch.model_validate(hymlj)
+    state = {"request": {"known_stop": 0}, "segments": SEGMENTS_PER_CYCLE + 20, "bottom_reached_at": NOW.isoformat()}
+    _segment_done(plain, state, MORE, NOW)
+    assert state["state"] == "idle"  # 日常周期照旧几段就收工
+
+
 def test_a_cycle_with_unread_items_is_followed_by_one_full_read():
     unread = {"unread_items": [{"url": "https://x.invalid/9", "reason": "HTTP 403"}]}
     state = {"request": {"known_stop": KNOWN_STOP}, "bottom_reached_at": NOW.isoformat()}

@@ -319,6 +319,8 @@ def _reconcile(watch, state, now):
 def _enough(watch, state):
     """这一周期读够了吗：从新到旧的列表每周期最多读 SEGMENTS_PER_CYCLE 段，但只对读到过底的入口；没读到过底的
     一段一段续读到底（续读位置每段存在 state 里，进程死了接着读）。"""
+    if watch.request.fill:  # 补漏（ops/recollect.py --fill）要把整份列表翻到底：12-02 目录集 1.8 万行每遍只翻了 5 段就收工
+        return False
     incremental = spec(watch.request.source_id).incremental
     newest_first = incremental.kind == "stop_at_known" and not incremental.by_group
     return newest_first and state["segments"] >= SEGMENTS_PER_CYCLE and bool(state.get("bottom_reached_at"))
