@@ -326,7 +326,8 @@ def test_chictr_contact_lines_are_left_out():
     assert "+86" not in out["text"] and "Zhan" not in out["text"]
     assert "Applicant's institution：Hospital" in out["text"] and "研究负责人：王" in out["text"]
     assert out["warnings"] == ["excluded_by_rule:" + ct.CONTACT_RULE]
-    assert "+86" in ct.clean_markdown(md, source_id="nmpa")["text"]  # 只有 ChiCTR 用这条规则
+    # 不在联系方式名单里的来源不动（nmpa 自 T1-01 起也去邮箱、电话的值，见 CONTACT_VALUE_SOURCES）
+    assert "+86" in ct.clean_markdown(md, source_id="pubmed")["text"]
 
 
 # ---------------------------------------------------------------- literature
@@ -468,3 +469,47 @@ def test_nmpa_attachment_headings_follow_the_numbering_rule_and_every_chunk_gets
                          "二、其他"]  # 文末的标题后面没有内容：不当标题
     assert attachment_name("食药监药化监便函 [2014]102号附件1.doc", "## 附件1\n\n药品GMP附录") == "附件1 药品GMP附录"
     assert attachment_name("处方药网络零售合规指南.doc", "") == "处方药网络零售合规指南"
+
+
+# ---- 联系人：公司公告、新闻稿、监管信件里的邮箱和电话只去值（T1-01） ---------------------------------------------
+
+CONTACT_PAGE = (
+    "# Acme reports results\n\n"
+    "Acme (NASDAQ: ACME) reported revenue of $1,234.5 million for 2024-05-01; trial NCT04961996 enrolled 300.\n\n"
+    "Media contact: Jane Doe, jane.doe@example.com, +41 61 688 11 11\n\n"
+    "Investors: (650) 225-1000 or 650-225-1000 or 1-800-438-1985; fax 650.225.1001\n\n"
+    "HK office Tel: (852) 2522 1234; US Phone: (650 ) 225-1002\n\n"
+    "| Name | Phone |\n| --- | --- |\n| IR | +1 212-733-2323 |\n"
+)
+
+
+@pytest.mark.parametrize("source", ["sec_8k", "sec_filings", "roche", "nmpa", "cde", "fda_crl", "hkex_reports"])
+def test_contact_values_removed_for_listed_sources(source):
+    out = ct.clean_markdown(CONTACT_PAGE, source_id=source)
+    for value in ("jane.doe@example.com", "+41 61 688 11 11", "(650) 225-1000", "650-225-1000",
+                  "1-800-438-1985", "650.225.1001", "+1 212-733-2323", "(852) 2522 1234", "(650 ) 225-1002"):
+        assert value not in out["text"], value
+    # 数字类的正文不受影响：金额、日期、登记号、股票代码；人名和单位名照留
+    for kept in ("$1,234.5 million", "2024-05-01", "NCT04961996", "NASDAQ: ACME", "Jane Doe", "| IR |"):
+        assert kept in out["text"], kept
+    assert "excluded_by_rule:" + ct.CONTACT_RULE in out["warnings"]
+    for seg in out["segments"]:  # 每一段仍是原文里的连续区间（表格行和登记平台一样整行保留、只去值，不比）
+        if seg_text(out, seg).startswith("|"):
+            continue
+        src = seg["source"]
+        assert ct.normalize_whitespace(CONTACT_PAGE[src["start"]:src["end"]]) == seg_text(out, seg)
+
+
+def test_contact_values_kept_for_unlisted_sources():
+    out = ct.clean_markdown(CONTACT_PAGE, source_id="pubmed")
+    assert "jane.doe@example.com" in out["text"] and "+41 61 688 11 11" in out["text"]
+
+
+@pytest.mark.parametrize("line", [
+    "Dose 10-20 mg on days 1-14, cycle 2024-01-15.",
+    "Protocol 2019-003-1234 and EudraCT 2020-001234-56.",
+    "Shares rose 3.5% to 123.456 on volume 1,234,567.",
+    "CAS 1234-56-7, ISBN 978-3-16-148410-0.",
+])
+def test_contact_value_pattern_leaves_ordinary_numbers(line):
+    assert ct._CONTACT_VALUE.search(line) is None, line

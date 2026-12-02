@@ -317,7 +317,8 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
                 source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
             contacts += 1
             line = ""  # 和模板行一样：删掉这行，并在此处断段
-        elif source_id == "cde_ctr" and (pieces := _ctr_value_pieces(line, offset)):
+        elif source_id in CONTACT_VALUE_SOURCES and (pieces := _ctr_value_pieces(
+                line, offset, _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE)):
             contacts += 1  # 别的栏里夹着邮箱、电话（研究者“职称”栏填了邮箱）：只去值，人名、单位名留
             for piece, at in pieces:
                 scanner.feed(piece, at)
@@ -353,14 +354,28 @@ _CTR_VALUE = re.compile(
 _ONLY_LABEL = re.compile(r"\s*(?:\*\*[^*]{1,30}\*\*)?\s*[:：]?\s*|[\s;；,，、。.]*")
 
 
-def _ctr_value_pieces(line, offset):
+# 规矩“联系人姓名、邮箱、电话在清洗时去掉”（不分机构还是个人）：这些来源的正文里，邮箱和电话的值也按登记平台
+# 那样只去值、断段（原件保留）。去掉的位置不放占位字：清洗正文的每一段必须是原文里的连续区间，偏移才能逐字回指。
+# 公司公告、新闻稿、监管信件里是外国电话写法，另加：带 + 国家码的（+41 61 688 11 11、+1 650-225-1000），
+# 和北美 3-3-4 位、香港 (852) 4-4 位的（(650) 225-1000、(650 ) 225-1000、650.225.1000、1-800-438-1985、(852) 2522 1234）。
+# 附件（PDF）正文由 attachment_parse 产出、不经这里，归 PDF 解析质量门那一路。
+CONTACT_VALUE_SOURCES = frozenset({
+    "cde_ctr", "chictr", "nmpa", "cde", "fda_crl", "fda_drug_safety", "fda_press", "phirda_policy",
+    "phirda_healthcare_reform", "sec_filings", "sec_8k", "hkex_reports", "roche", "rss_press"})
+_CONTACT_VALUE = re.compile(
+    _CTR_VALUE.pattern
+    + r"|(?<![\w+.-])\+\d{1,3}[\s.\-]?\(?\d{1,4}\)?[\s.\-]?\d{2,4}[\s.\-]?\d{2,4}(?:[\s.\-]?\d{2,4})?(?![\d-])"
+    + r"|(?<![\w.-])(?:1[\s.\-])?(?:\(\d{3}\s?\)\s?|\d{3}[\s.\-])\d{3,4}[\s.\-]\d{4}(?![\d-])")
+
+
+def _ctr_value_pieces(line, offset, pattern=_CTR_VALUE):
     """这一行没有邮箱、电话是 None；否则 [(片, 起点)]：值的位置换成一个空行（和删模板行一样断段），两边的片照留，
     每一片仍是原文里的连续区间。只剩“**标签**:”或标点的片不要。表格行（| 开头）不断行，只把值去掉。"""
-    spans = [m.span() for m in _CTR_VALUE.finditer(line)]
+    spans = [m.span() for m in pattern.finditer(line)]
     if not spans:
         return None
     if line.lstrip().startswith("|"):
-        return [(_CTR_VALUE.sub("", line), offset)]
+        return [(pattern.sub("", line), offset)]
     pieces, pos = [], 0
     for start, end in spans:
         pieces += [(line[pos:start], offset + pos), ("", offset + start)]
