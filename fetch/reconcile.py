@@ -23,11 +23,27 @@ _TIMEOUTS = ("CASE WHEN jsonb_typeof(coverage->'attachment_coverage') = 'array' 
 _NUMBER = "CASE WHEN coverage->>'{}' ~ '^[0-9]+$' THEN (coverage->>'{}')::bigint END"
 
 
-# 多个专题计划共用一个来源、记录又对不上任何一个计划的检索词（记录里存的"入口"是文章网址，不是检索词）的来源：
-# 一篇文章可以被几个专题同时检出，没法按计划拆。对账在来源层面按"不重复的现行版本数"计，每个计划行都显示这个来源合计，
-# 行上标 stored_basis = source_total_overlapping（各专题有重叠，计划行之间不能相加；要加总用 stored_sum）。
-SHARED_TOPIC_SOURCES = frozenset({"europe_pmc"})
+# 多个专题计划共用一个来源、记录又没法按计划拆的来源：对账在来源层面按"不重复的现行版本数"计，每个计划行都显示这个来源合计，
+# 行上标 stored_basis = source_total_overlapping（计划行之间不能相加；要加总用 stored_sum）。
+# 12-02 起是空的：europe_pmc 记录里存的入口不是文章网址，而是"(检索词) AND UPDATE_DATE:[起 TO 止]"（按窗口读，fetch/windows.py），
+# entry_sql 把时间窗剥掉就是计划的检索词，按入口数得出每个专题各几篇（一篇只归存下它现行版本的那个专题，6 个专题相加等于来源合计）。
+# 机制留着，以后真有拆不开的来源再加进来。
+SHARED_TOPIC_SOURCES: frozenset[str] = frozenset()
 SOURCE_TOTAL_NOTE = "source_total_overlapping"
+
+# 按时间窗读的来源，存下的入口是"(检索词) AND UPDATE_DATE:[2026-11-24 TO 2026-12-01]"：对账时剥掉外层括号和时间窗（只认这一种写法）。
+WINDOW_SUFFIX_LIKE = "%) AND UPDATE_DATE:[%"
+WINDOW_PATTERN = r"^\((.*)\) AND UPDATE_DATE:\[[0-9-]+ TO [0-9-]+\]$"
+
+
+def topic_query(entry: str | None) -> str | None:
+    """entry_sql 里剥时间窗的那一步的 Python 版（测试和不走库的地方用）：带时间窗的入口还原成计划的检索词，别的原样。"""
+    import re
+
+    if entry is None:
+        return None
+    found = re.match(WINDOW_PATTERN, entry)
+    return found.group(1) if found else entry
 
 
 # 12-02 归栏规则（不改库里的数据）：入口键是记录自己网址的两条国家药监局文件，按网址结尾归到它们该在的入口。
@@ -38,16 +54,18 @@ ENTRY_ALIASES = (
 
 
 def entry_sql(alias: str = "") -> str:
-    """一条版本属于哪个入口的 SQL 式子：payload.entry，没有就用 payload.source_url，再按 ENTRY_ALIASES 归栏。
+    """一条版本属于哪个入口的 SQL 式子：payload.entry，没有就用 payload.source_url，再按 ENTRY_ALIASES 归栏；
+    按时间窗读存下的入口剥掉时间窗（WINDOW_PATTERN，先用 LIKE 筛，别的来源不走正则）。
     全部"按入口"的数条数、取样例、小窗取行、轻数都用它，几处口径一致。"""
     p = f"{alias}payload"
     raw = f"COALESCE({p}->>'entry', {p}->>'source_url')"
     whens = " ".join(f"WHEN {p}->>'source_url' LIKE '{like}' AND {p}->>'entry' IS NULL THEN '{entry}'" for like, entry in ENTRY_ALIASES)
-    return f"CASE {whens} ELSE {raw} END"
+    window = f"WHEN {raw} LIKE '{WINDOW_SUFFIX_LIKE}' THEN regexp_replace({raw}, '{WINDOW_PATTERN}', '\\1')"
+    return f"CASE {whens} {window} ELSE {raw} END"
 
 
 def source_level_sources() -> set[str]:
-    """库里条数、日期、样例按整个来源算的来源：只有一个计划的，加上专题合计的（SHARED_TOPIC_SOURCES）。"""
+    """库里条数、日期、样例按整个来源算的来源：只有一个计划的，加上专题合计的（SHARED_TOPIC_SOURCES，现在是空的）。"""
     return sole_sources() | set(SHARED_TOPIC_SOURCES)
 
 

@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.exc import DBAPIError
 
-from fetch import inventory, reconcile, source_refresh
+from fetch import admin_notice, inventory, reconcile, source_refresh
 from store import records
 
 CACHE_SECONDS = 60
@@ -150,9 +150,10 @@ def with_samples(engine, source_id: str, group: list, sole: bool, out: dict) -> 
         for vid in ids:
             info = found.get(vid)
             if info:
-                rows.append({"watch_id": plan_of(info["entry"], group, sole), "version_id": vid, "title": inventory.title_of(info),
+                title = inventory.title_of(info)
+                rows.append({"watch_id": plan_of(info["entry"], group, sole), "version_id": vid, "title": title,
                              "dated": info["d"], "url": info["url"], "body_head": info["body"] or "", "attachments": info["attachment_names"],
-                             "received_at": info["received_at"]})
+                             "received_at": info["received_at"], "admin_notice": admin_notice.is_admin_notice(source_id, title)})
         out["samples"], out["samples_as_of"] = _remember((source_id, "samples"), rows, _now())
     except DBAPIError:
         out["samples"], out["samples_as_of"] = _stale((source_id, "samples"))

@@ -41,3 +41,19 @@ def collection_inventory_value(version: str, path: str):
     from fetch.inventory_rows import value
 
     return _call(value, version, path)
+
+
+@router.get("/ledger", dependencies=[Depends(require_read)])
+def collection_ledger():
+    """采集资产总账（ops/ledger.py 每天写的那份）：家底页顶部状态卡片读的五列摘要（card）和红灯。只读一个文件，不碰库。
+    还没生成过：{"ok": false}。"""
+    import json
+    import os
+    from pathlib import Path
+
+    path = Path(os.environ.get("DATAFABRIC_LEDGER_JSON") or Path.home() / ".local/share/datafabric-ledger/ledger-latest.json")
+    try:
+        led = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"ok": False}
+    return {"ok": True, "generated_at": led.get("generated_at"), "card": led.get("card"), "red": led.get("red", [])}

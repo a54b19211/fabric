@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily ledger of collected sources x six domains, 06:30 Beijing time, after the coverage (06:05) and inventory (06:10) snapshots
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 Asia/Shanghai
+Persistent=true
+Unit=datafabric-ledger.service
+
+[Install]
+WantedBy=timers.target

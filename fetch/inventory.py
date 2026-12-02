@@ -20,7 +20,7 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from fetch import coverage, deadlinks, plates, reconcile, source_refresh
+from fetch import admin_notice, coverage, deadlinks, plates, reconcile, source_refresh
 from store import records
 
 RULES_PATH = Path(__file__).with_name("inventory_rules.json")
@@ -357,10 +357,12 @@ def read() -> dict:
     samples = _run(engine, "SELECT * FROM fabric_inventory_sample ORDER BY watch_id, rank", {})
     keep = [c for c in WATCH_COLUMNS if c not in ("source_id",)]
     rows = with_shared_basis([with_dead_note({c: _iso(w[c]) for c in keep}) for w in watches])
+    source_of = {w["watch_id"]: w.get("source_id") for w in watches}
     return {"snapshot_at": _iso(max((w["snapshot_at"] for w in watches), default=None)),
             "stored_total": sum(row["stored_share"] for row in rows),
             "watches": rows,
-            "samples": [{**{k: v for k, v in s.items()}, "version_id": s["version_id"].strip()} for s in samples]}
+            "samples": [{**{k: v for k, v in s.items()}, "version_id": s["version_id"].strip(),
+                         "admin_notice": admin_notice.is_admin_notice(source_of.get(s["watch_id"]), s.get("title"))} for s in samples]}
 
 
 def _iso(value):

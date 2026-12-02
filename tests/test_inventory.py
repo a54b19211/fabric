@@ -242,25 +242,24 @@ def test_read_gives_the_dead_link_note_only_for_a_complete_entry_that_has_dead_l
     assert "note" not in {w["watch_id"]: w for w in inventory.read()["watches"]}["cde-work"]
 
 
-def test_read_marks_the_shared_topic_rows_and_stored_share_adds_up_without_repeats(monkeypatch):
-    """europe_pmc 的 6 个专题行各显示来源合计 10150：stored 不能按行加（雷达加了 6 遍），按 stored_share 加，stored_total 已去重。"""
+def test_read_counts_each_topic_row_by_itself_and_the_rows_add_up(monkeypatch):
+    """12-02 起 europe_pmc 的 6 个专题行各是自己的数（入口剥掉时间窗后按专题数），stored_share 等于 stored，合计就是各行相加。"""
     from fetch.catalog import WATCHES
 
     base = {"scheduled": True, "plates_version": "v", "state": "idle", "site_total": None, "gap": None, "earliest_date": None,
             "latest_date": None, "last_success_at": None, "bottom_reached_at": None, "record_keys": [], "source_seq": 1,
             "snapshot_at": NOW, "tier": "must", "verdict": "ok"}
     epmc = [w["id"] for w in WATCHES if w["request"]["source_id"] == "europe_pmc"]
-    rows = [{**base, "watch_id": w, "source_id": "europe_pmc", "stored": 10150} for w in epmc]
+    counts = (629, 3039, 361, 2614, 2151, 1876)
+    rows = [{**base, "watch_id": w, "source_id": "europe_pmc", "stored": n} for w, n in zip(epmc, counts)]
     rows += [{**base, "watch_id": "cde-work", "source_id": "cde", "stored": 7}]
     monkeypatch.setattr(records, "fabric_engine", lambda: object())
     monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: rows if "fabric_inventory_watch" in sql else [])
     got = inventory.read()
     by = {w["watch_id"]: w for w in got["watches"]}
-    assert len(epmc) == 6 and all(by[w]["stored"] == 10150 and by[w]["stored_basis"] == "source_total_overlapping" for w in epmc)
-    assert [by[w]["stored_share"] for w in epmc] == [10150, 0, 0, 0, 0, 0]
+    assert len(epmc) == 6 and all(by[w]["stored_basis"] is None and by[w]["stored_share"] == by[w]["stored"] for w in epmc)
     assert by["cde-work"]["stored_basis"] is None and by["cde-work"]["stored_share"] == 7
-    assert {by[w]["stored_source"] for w in epmc} == {"europe_pmc"} and by["cde-work"]["stored_source"] is None
-    assert got["stored_total"] == 10157 and sum(w["stored_share"] for w in got["watches"]) == 10157
+    assert got["stored_total"] == 10670 + 7 and sum(w["stored_share"] for w in got["watches"]) == 10677
 
 
 def test_live_says_per_plan_whether_a_run_is_active_and_whether_it_is_in_the_scheduler_list(monkeypatch):

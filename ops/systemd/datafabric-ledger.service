@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily ledger of collected sources x six domains (read only): /data/docs/家底/采集资产总账-最新.md and the status card of the data-holdings page
+After=network.target
+
+# Installed as a user unit (12-02, line 2, owner-approved): copy this and datafabric-ledger.timer to ~/.config/systemd/user/,
+#   systemctl --user daemon-reload && systemctl --user enable --now datafabric-ledger.timer
+# Read only: atlas.sh and fabric.sh load their own environment; nothing here reads the env files.
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/projects/fabric
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/data/projects/fabric/ops/ledger_daily.sh
+TimeoutStartSec=1800
+Nice=10

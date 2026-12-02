@@ -1,0 +1,20 @@
+{
+  "note": "采集资产总账第二列要看的长任务：只读它们的进程表、日志和账本，不碰进程。进程按命令行里的一段字认（不记进程号，重启后也认得出）；日志换了文件就改这里。kind：pages＝日志里按页码或家数走，cninfo＝夜里定时窗口里跑，ictrp＝看分段账本。",
+  "error_pattern": "\\| ERROR |\\] ERROR:|Traceback \\(most recent call last\\)|error=(?!None)\\S",
+  "stale_minutes": 30,
+  "tasks": [
+    {"name": "药审中心登记平台全量回填", "source": "cde_ctr", "kind": "pages", "match": "backfill_source.py cde_ctr",
+     "log": "/data/tmp/m56-full-20261201.log", "progress": "currentpage=(?P<cur>\\d+)", "unit": "页", "total": null,
+     "total_note": "站上总页数没记下"},
+    {"name": "中国临床试验注册中心全站回填", "source": "chictr", "kind": "pages", "match": "backfill_source.py chictr",
+     "log": "/data/tmp/chictr-backfill.log", "progress": "searchproj\\.html\\?page=(?P<cur>\\d+)", "unit": "页", "total": 14000,
+     "total_note": "按启动时给的页数上限算，每页 10 条，约 13.5 万条"},
+    {"name": "港交所公告回填", "source": "hkex", "kind": "pages", "match": "recollect.py hkex --backfill",
+     "log": "/data/tmp/collect-hkex-backfill-20261201.log", "progress": "公司数量: (?P<total>\\d+)，从第 (?P<cur>\\d+) 家读起", "unit": "家", "total": null,
+     "extra_logs": ["/data/tmp/recollect-20261202-hkex.log"]},
+    {"name": "世卫国际临床试验登记平台分段重导", "source": null, "kind": "ictrp", "pidfile": "/data/tmp/ictrp-pm/run_slices.pid",
+     "log": "/data/tmp/ictrp-pm/run_slices.log", "ledger": "/data/reference/ictrp/slices-20261202/00-slices.jsonl"},
+    {"name": "巨潮 A 股公告回填（只在北京时间 22 点到次日 7 点读）", "source": "cninfo", "kind": "cninfo", "match": "cninfo",
+     "log_glob": "/data/tmp/cninfo-backfill-*.log", "window_hours": [22, 7]}
+  ]
+}
