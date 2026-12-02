@@ -60,10 +60,13 @@ LANES = ("cloud", "text", "ocr")
 
 
 def _pending(lane, fresh):
-    """待领条件（SQL 片段，v 是附件版本）：当前处理器版本下没有成功/不支持/不全的结果、上次失败已过 retry_after；
-    失败次数：cloud/text 按全部失败算，满 MAX_ATTEMPTS 不再领；ocr 只算自部署 MinerU 自己的失败；
+    """待领条件（SQL 片段，v 是附件版本）：当前处理器版本下还没有结果，或**最后一次**尝试是 failed 且已过 retry_after。
+    按最后一次判断、不按“历史上成功过没有”：PDF 门重判把以前的文字层结果追加成 failed（pdfgate_rejected），这些件要能回来重领（12-03）。
+    失败次数：cloud/text 按尝试号算，满 MAX_ATTEMPTS 不再领；ocr 只算自部署 MinerU 自己的失败；
     fresh：从没失败过的（先领这些，反复失败的排后面，不头阻塞）。"""
     out = """NOT EXISTS (SELECT 1 FROM derived_clean_text d WHERE d.version_id=v.version_id AND d.processor_version=:pv
+                            AND d.attempt = (SELECT max(e.attempt) FROM derived_clean_text e
+                                             WHERE e.version_id=v.version_id AND e.processor_version=:pv)
                             AND (d.status<>'failed' OR d.created_at > clock_timestamp() - make_interval(secs => :retry_after)))"""
     if lane == "ocr":  # 只领 PDF：Word、Excel 等走本机读法和云端（常驻服务），不送自部署 MinerU（它会回 4xx）
         out += " AND lower(coalesce(v.payload->'facts'->>'file_ext', '')) = '.pdf'"

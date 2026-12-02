@@ -81,3 +81,10 @@ def test_pending_conditions_per_lane():
     assert "status='failed')" in dt._pending("ocr", True) and "status='failed')" not in ocr
     assert dt._shard_sql(None) == "" and ":shard_n" in dt._shard_sql((1, 4))
     assert dt._params(["hkex"], 60, [], (1, 4))["shard_k"] == 1
+
+
+def test_pending_looks_at_the_last_attempt_only():
+    """PDF 门重判给以前成功的件追加 failed：按最后一次尝试判断，这些件回到待领（不按历史上成功过没有）。"""
+    for lane in dt.LANES:
+        where = dt._pending(lane, False)
+        assert "max(e.attempt)" in where and "d.status<>'failed'" in where
