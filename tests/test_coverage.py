@@ -19,7 +19,7 @@ from store.record_models import FabricError
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
 ENTRY = "https://www.nmpa.gov.cn/xxgk/zhqyj/index.html"
-TIER_COUNTS = {"must": 32, "should": 6, "may": 26, "off": 3}
+TIER_COUNTS = {"must": 32, "should": 6, "may": 25, "off": 4}
 
 
 def row(**given):
@@ -38,7 +38,7 @@ def test_the_plates_file_and_the_watches_match_one_to_one():
     found = plates.lint()
     assert found["watches"] == found["in_plates"] == len(catalog.WATCHES) == 67
     assert found["missing"] == [] and found["extra"] == [] and found["tiers"] == TIER_COUNTS
-    assert plates.load()["version"] == "plates.2026-12-02.2"
+    assert plates.load()["version"] == "plates.2026-12-02.3"
 
 
 def test_the_twelve_new_cde_watches_read_the_year_entries_and_the_two_lists():
@@ -247,8 +247,8 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
-    assert total == {"plates": "plates.2026-12-02.2", "watches": 67, "must_ok": 1, "must_total": 32,
-                     "by_verdict": {"off": 3, "failed": 0, "not_read": 63, "unknown": 0, "ok": 1, "short": 0}}
+    assert total == {"plates": "plates.2026-12-02.3", "watches": 67, "must_ok": 1, "must_total": 32,
+                     "by_verdict": {"off": 4, "failed": 0, "not_read": 62, "unknown": 0, "ok": 1, "short": 0}}
     assert fake_table == []  # no official count asked for
 
 

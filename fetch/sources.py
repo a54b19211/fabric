@@ -384,8 +384,9 @@ def _pubmed_cursor(request):
         raise FabricError("invalid_cursor", "续读位置无效") from None
 
 
-def _pubmed_articles(raw_xml, ids):
-    """EFetch 返回的 Article 原件片段（保留XML原始字符，不重序列化），按请求的 PMID 顺序。"""
+def _pubmed_found(raw_xml, ids):
+    """EFetch 返回的 Article 原件片段（保留XML原始字符，不重序列化）：{PMID: 原件}。整份不是 PubmedArticleSet、
+    回了没要的 PMID、单条原件解析或投影不过，都是校验失败（ValueError / ET.ParseError / FabricError）。没回来的 PMID 不在结果里。"""
     root = ET.fromstring(raw_xml)
     if root.tag != "PubmedArticleSet":
         raise ValueError("invalid_efetch")
@@ -398,12 +399,51 @@ def _pubmed_articles(raw_xml, ids):
                              raw_media_type="application/xml")
         project_record("pubmed", item)
         by_id[pmid] = item
+    return by_id
+
+
+def _pubmed_articles(raw_xml, ids):
+    """按请求的 PMID 顺序给出原件；少了任何一条就是校验失败（missing_ids）。"""
+    by_id = _pubmed_found(raw_xml, ids)
     if set(by_id) != set(ids):
         raise ValueError("missing_ids")
     return [by_id[pmid] for pmid in ids]
 
 
 PUBMED = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/"
+# ESearch 对 PubMed 最多只给检索结果的前 9,999 条（retstart 不许超过 9998，retstart + retmax 不超过 9999；再往后回一个
+# 带 ERROR 的非法 JSON，2026-12-02 实测）。检索式命中几百万篇时读到这里就是这个检索式能读到的底：停下记 search_capped，
+# 不当失败（以前当失败，计划停在第 9,999 条、天天重试）
+ESEARCH_LIMIT = 9999
+EFETCH_TRIES = 2  # EFetch 一批没通过校验（回了残缺或少了几条），整批再取一次；还不行逐条取，取不到的记账跳过
+
+
+def _efetch(client, ids, deadline):
+    response = transport.get(PUBMED + "efetch.fcgi", {"db": "pubmed", "retmode": "xml", "id": ",".join(ids)},
+                             client=client, cap=7 * 1024 * 1024, deadline=deadline)
+    _ok(response.status_code)
+    return response.content.decode("utf-8")
+
+
+def _pubmed_batch(client, ids, deadline):
+    """EFetch 这一批 PMID → (按请求顺序的原件, 跳过的 [{pmid, reason}])。整批校验不过就再取一次；还不过逐条取，
+    单条取不到或校验不过的跳过并记下原因（skipped_items），不让一篇坏原件拖垮整段。连不上、HTTP 错照旧抛出。"""
+    why = ""
+    for _ in range(EFETCH_TRIES):
+        try:
+            return _pubmed_articles(_efetch(client, ids, deadline), ids), []
+        except (ValueError, ET.ParseError, FabricError) as exc:
+            why = getattr(exc, "code", None) or str(exc)[:80] or type(exc).__name__
+    found, skipped = {}, []
+    for pmid in ids:
+        try:
+            found.update(_pubmed_found(_efetch(client, [pmid], deadline), [pmid]))
+        except (ValueError, ET.ParseError, FabricError) as exc:
+            skipped.append({"pmid": pmid, "reason": "EFetch 原件校验失败：" + (getattr(exc, "code", None) or str(exc)[:80])})
+            continue
+        if pmid not in found:
+            skipped.append({"pmid": pmid, "reason": "EFetch 没有返回这一篇（整批原因：" + why + "）"})
+    return [found[pmid] for pmid in ids if pmid in found], skipped
 
 
 def _pubmed_ids(client, request, start, deadline):
@@ -414,7 +454,7 @@ def _pubmed_ids(client, request, start, deadline):
         return len(request.source_record_ids), request.source_record_ids[start: start + request.max_records]
     response = transport.get(PUBMED + "esearch.fcgi", {
         "db": "pubmed", "retmode": "json", "term": request.query, "retstart": start,
-        "retmax": request.max_records}, client=client, cap=1024 * 1024, deadline=deadline)
+        "retmax": min(request.max_records, ESEARCH_LIMIT - start)}, client=client, cap=1024 * 1024, deadline=deadline)
     _ok(response.status_code)
     found = parse_json(response.content.decode("utf-8")).get("esearchresult")
     if not isinstance(found, dict) or "count" not in found or not isinstance(found.get("idlist"), list):
@@ -422,49 +462,61 @@ def _pubmed_ids(client, request, start, deadline):
     return int(found["count"]), found["idlist"]
 
 
+def _pubmed_page(client, request, budget, start, fulltext_only, st):
+    """读一页（ESearch 一次、EFetch 这一页的 PMID）：原件、全文、跳过的篇、续读位置都记进 st；返回 stop_reason。"""
+    from fetch.pubmed_fulltext import fulltext
+
+    if start >= ESEARCH_LIMIT and not request.source_record_ids:  # 检索式能读到的底（见 ESEARCH_LIMIT）
+        st.update(capped=True, resume=None)
+        return "upstream_exhausted"
+    st["count"], ids = _pubmed_ids(client, request, start, budget.deadline)
+    if not ids:
+        if start < st["count"]:
+            raise ValueError("unexpected_empty_ids")
+        st["resume"] = None
+        return "upstream_no_match" if st["count"] == 0 else "upstream_exhausted"
+    articles, st["skipped"] = _pubmed_batch(client, ids, budget.deadline)
+    skipped_ids = {row["pmid"] for row in st["skipped"]}
+    for k, item in zip([k for k, pmid in enumerate(ids) if pmid not in skipped_ids], articles):
+        st["resume"] = (start + k, 0)
+        if not (k == 0 and fulltext_only):  # 续读时这一篇已保存，只为取全文重取
+            budget.take_record()
+            st["records"].append(item)
+            if budget.known(item):  # 增量读取：已存且没变，全文也是上一轮存的，不再取（连续够数就抛 Stop）
+                continue
+        st["resume"] = (start + k, 1)
+        facts = _project_pubmed(item)["facts"]
+        found_records, found_coverage = fulltext(client, budget, item.source_record_id, facts.get("pmcid"), facts.get("doi"))
+        st["records"] += found_records
+        st["coverage"] += found_coverage
+    done = start + len(ids)
+    st["capped"] = ESEARCH_LIMIT <= done < st["count"] and not request.source_record_ids
+    st["resume"] = None if done >= st["count"] or st["capped"] else (done, 0)
+    return "upstream_exhausted" if st["resume"] is None else "record_budget"
+
+
 def _read_pubmed(request):
     """PubMed：ESearch 找 PMID（或给定的 PMID 清单），EFetch 取摘要原件；有合法全文的另成附件版本
     （fetch.pubmed_fulltext）。文献和全文都占 max_records；额度或其他预算用完就停，给续读位置：
     cursor = {"i": 结果里第几篇, "a": 1 表示这一篇的文献版本已保存、只差全文}（与站点插件同一写法）。"""
-    from fetch.pubmed_fulltext import fulltext
-
     budget = transport.Budget(request)
     start, fulltext_only = _pubmed_cursor(request)
-    records, coverage, count = [], [], None
-    stop, error, resume = "upstream_exhausted", None, (start, int(fulltext_only))
+    # 这一段读到哪了：_pubmed_page 边读边改，中途停下（额度、期限、读到旧的）时据此给续读位置
+    st = {"records": [], "coverage": [], "count": None, "skipped": [], "capped": False,
+          "resume": (start, int(fulltext_only))}
+    stop, error = "upstream_exhausted", None
     with httpx.Client(timeout=20, follow_redirects=False) as client:
         try:
-            count, ids = _pubmed_ids(client, request, start, budget.deadline)
-            if not ids:
-                if start < count:
-                    raise ValueError("unexpected_empty_ids")
-                stop, resume = ("upstream_no_match" if count == 0 else "upstream_exhausted"), None
-            else:
-                response = transport.get(PUBMED + "efetch.fcgi", {"db": "pubmed", "retmode": "xml", "id": ",".join(ids)},
-                                         client=client, cap=7 * 1024 * 1024, deadline=budget.deadline)
-                _ok(response.status_code)
-                for k, item in enumerate(_pubmed_articles(response.content.decode("utf-8"), ids)):
-                    resume = (start + k, 0)
-                    if not (k == 0 and fulltext_only):  # 续读时这一篇已保存，只为取全文重取
-                        budget.take_record()
-                        records.append(item)
-                        if budget.known(item):  # 增量读取：已存且没变，全文也是上一轮存的，不再取（连续够数就抛 Stop）
-                            continue
-                    resume = (start + k, 1)
-                    facts = _project_pubmed(item)["facts"]
-                    found_records, found_coverage = fulltext(
-                        client, budget, item.source_record_id, facts.get("pmcid"), facts.get("doi"))
-                    records += found_records
-                    coverage += found_coverage
-                done = start + len(ids)
-                stop, resume = ("upstream_exhausted", None) if done >= count else ("record_budget", (done, 0))
+            stop = _pubmed_page(client, request, budget, start, fulltext_only, st)
         except transport.Stop as stopped:
             stop = stopped.reason
             if stop == transport.KNOWN:  # 读到旧的了，没有“下一页”
-                resume = None
-        except (httpx.HTTPError, ValueError, ET.ParseError, FabricError):
-            error = {"code": "source_read_failed", "message": "PubMed读取或EFetch原件校验失败"}
+                st["resume"] = None
+        except (httpx.HTTPError, ValueError, ET.ParseError, FabricError) as exc:
+            error = {"code": "source_read_failed", "message": "PubMed读取或EFetch原件校验失败：" + _reason(exc)}
             stop = "source_failed"
+    records, coverage, count, skipped, capped, resume = (
+        st[key] for key in ("records", "coverage", "count", "skipped", "capped", "resume"))
     return {
         "records": records,
         "complete": False,
@@ -473,6 +525,9 @@ def _read_pubmed(request):
         "error": error,
         "source_total": count,
         "attachment_coverage": coverage,
+        # EFetch 两次整批、再逐条都没取到或校验不过的篇（记账，这一段照常往下读）；search_capped：读到了 ESearch 的 9,999 条上限
+        "skipped_items": [{"url": "https://pubmed.ncbi.nlm.nih.gov/" + row["pmid"] + "/", **row} for row in skipped],
+        **({"search_capped": True} if capped else {}),
         "next_continuation": None if error or resume is None else {
             "cursor": json.dumps({"i": resume[0], "a": resume[1]}),
             "read_count": resume[0],

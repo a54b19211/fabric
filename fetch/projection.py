@@ -420,6 +420,18 @@ def _project_external_archive(item, data) -> dict:
     )
 
 
+PRECLINICAL_ANIMAL = "临床前/动物实验"  # PubMed 文章标签：主题词有 Animals、没有 Humans（_pubmed_labels）
+PUBMED_LABEL_LOCATOR = {"xpath": "./MedlineCitation/MeshHeadingList/MeshHeading/DescriptorName",
+                        "transform": "animals_without_humans_label"}
+
+
+def _pubmed_labels(root) -> list[str]:
+    """临床前/动物实验（2026-12-02）：动物实验不排除，只打标签。MEDLINE 已标引的文章，主题词里有 Animals、没有 Humans 的
+    是只做了动物（含体外）的研究；还没标引的新稿没有主题词，不打（判不出不猜）。"""
+    mesh = {(node.text or "").strip() for node in root.findall(PUBMED_LABEL_LOCATOR["xpath"])}
+    return [PRECLINICAL_ANIMAL] if "Animals" in mesh and "Humans" not in mesh else []
+
+
 def _project_pubmed(item):
     try:
         root = ET.fromstring(item.raw_content)
@@ -433,11 +445,7 @@ def _project_pubmed(item):
     article = root.find("./MedlineCitation/Article")
     if article is None:
         raise FabricError("invalid_source_xml", "PubMed缺Article")
-    title = (
-        "".join(article.find("ArticleTitle").itertext())
-        if article.find("ArticleTitle") is not None
-        else pmid
-    )
+    title = "".join(article.find("ArticleTitle").itertext()) if article.find("ArticleTitle") is not None else pmid
     abstract = "\n".join(
         "".join(node.itertext()) for node in article.findall("./Abstract/AbstractText")
     )
@@ -467,6 +475,7 @@ def _project_pubmed(item):
         "doi": ids.get("doi"),
         "pmcid": ids.get("pmc"),
         "correction_links": corrections,
+        "labels": _pubmed_labels(root),
     }
     locators = {
         "pmid": {"xpath": "./MedlineCitation/PMID"},
@@ -484,6 +493,7 @@ def _project_pubmed(item):
             "xpath": "./MedlineCitation/CommentsCorrectionsList/CommentsCorrections",
             "transform": "selected_attributes_and_children",
         },
+        "labels": PUBMED_LABEL_LOCATOR,
     }
     date = article.find("./Journal/JournalIssue/PubDate")
     published = None

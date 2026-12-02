@@ -8,6 +8,7 @@ Roche Media Releases 采集器（Scrapling 版）
   2. 用 StealthyFetcher 抓取详情页正文；没读到就重读一次，还不行就记为读不到（ItemUnreadable），
      这一篇不存版本（不存空正文），接着读下一篇
   3. 按年份从高到低遍历，每年按页递增，直到某页返回 0 条为止
+  4. 续读按（年份、页）断点接着读；日常增量只读首页（见 iter_roche_web）
 """
 
 import re
@@ -212,72 +213,105 @@ def _article_record(art: dict, body: str) -> dict:
 # 主生成器
 # ---------------------------------------------------------------------------
 
+def _open_list_page(target_url: str, year: int, page_num: int):
+    """打开一个列表页（等新闻标题出现）。打不开、状态码不是 2xx 都是失败，不当作“这一年读完了”。"""
+    logger.debug(f"[Roche] 列表页: {target_url}")
+    transport.wait(target_url)
+    try:
+        page = StealthyFetcher.fetch(
+            target_url,
+            headless=True,
+            network_idle=False,  # 不等“网络空闲”（实测 23 秒），新闻标题出现就够了（13 秒）
+            wait_selector=LIST_READY,
+            disable_resources=True,
+            timeout=LIST_TIMEOUT,
+            extra_flags=transport.site_only(target_url),
+        )
+    except Exception as e:  # 读不到列表页是失败，不是“这一年读完了”：抛出去，运行记为失败（以前 break，被当作读到底）
+        transport.note_error()
+        logger.error(f"[Roche] 列表页抓取失败: {target_url} | {e}")
+        raise
+    transport.note_page(page)
+    if not page.status or not (200 <= page.status < 300):
+        raise FabricError("source_read_failed",
+                           f"Roche 列表页读取失败：{year} 年第 {page_num} 页返回 HTTP {page.status}（不当作读到底）")
+    return page
+
+
+def _article_or_unread(art: dict):
+    """读一篇的详情页：标准记录，或读不到时的 ItemUnreadable（不抛出：抛出会结束生成器）。"""
+    logger.info(f"[Roche] 详情页 {art['source_url']}")
+    try:
+        return _article_record(art, _fetch_detail(art["source_url"]))
+    except ItemUnreadable as unread:
+        return unread
+
+
+LIST_PAGE = re.compile(r"#/year/(\d{4})/page/(\d+)$")
+
+
+def list_page_url(start_url: str, year: int, page_num: int) -> str:
+    return f"{start_url}#/year/{year}/page/{page_num}"
+
+
+def resume_point(resume_url, start_url):
+    """续读位置里记的列表页地址 → (年份, 页)；没有、或不是这个列表的地址，返回 None（从头读）。"""
+    if not resume_url or not resume_url.startswith(start_url + "#"):
+        return None
+    found = LIST_PAGE.search(resume_url)
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
 def iter_roche_web(api_cfg: dict) -> Iterator[dict]:
     """
     主生成器：遍历年份和页码，抓取列表页，再抓取详情页正文。
     作为站点配置的 api_fetcher，由 fetch.site_crawler 逐条取用。
+
+    续读按（年份、页）断点（2026-12-02）：站点配置写了 api_resume=link，读取方把这一段停在哪一页的列表地址
+    （…#/year/2025/page/3）和页内第几条记进续读位置；下一段从 resume_url 那一页读起，不再从今年第 1 页重翻
+    （以前续读要把前面读过的几百条在列表上重放一遍，每页 13 秒，重放就用完 120 秒的期限，位置不前进：no_progress）。
+    每取一页之前调 gate(这一页的地址)：额度或期限用完就停在这一页的页首。progress["url"] 记正在读的这一页。
+    日常增量（daily：遇到已存的就停的周期）只读首页：今年第 1 页（年初今年还没有新闻稿时读上一年的第 1 页）。
     """
     start_url = api_cfg.get("start_url", "https://www.roche.com/media/releases")
     max_articles = api_cfg.get("max_articles", 0)
     year_start = api_cfg.get("year_start") or datetime.now(timezone.utc).year  # 不写或 0 = 今年
     year_end = api_cfg.get("year_end", 2016)
-    max_pages_per_year = api_cfg.get("max_pages_per_year", 100)
+    daily = bool(api_cfg.get("daily"))
+    max_pages_per_year = 1 if daily else api_cfg.get("max_pages_per_year", 100)  # 日常增量只读首页
+    progress, gate = api_cfg.get("progress"), api_cfg.get("gate")
 
     collected_urls: Set[str] = set()
-    resume_at = api_cfg.get("resume_at") or 0  # 续读：前 resume_at 条上一段读过了，读取方会丢掉，只给占位不读详情页
+    # 续读：前 resume_at 条上一段读过了，读取方会丢掉，只给占位不读详情页（有 resume_url 时从那一页的页首数）
+    resume_at = api_cfg.get("resume_at") or 0
     total_yielded = position = 0
+    first_year, first_page = resume_point(api_cfg.get("resume_url"), start_url) or (year_start, 1)
 
-    for year in range(year_start, year_end - 1, -1):
+    for year in range(first_year, year_end - 1, -1):
         logger.info(f"[Roche] 开始处理年份: {year}")
+        year_had_articles = False
 
-        for page_num in range(1, max_pages_per_year + 1):
-            target_url = f"{start_url}#/year/{year}/page/{page_num}"
-            logger.debug(f"[Roche] 列表页: {target_url}")
-            transport.wait(target_url)
-            try:
-                page = StealthyFetcher.fetch(
-                    target_url,
-                    headless=True,
-                    network_idle=False,  # 不等“网络空闲”（实测 23 秒），新闻标题出现就够了（13 秒）
-                    wait_selector=LIST_READY,
-                    disable_resources=True,
-                    timeout=LIST_TIMEOUT,
-                    extra_flags=transport.site_only(target_url),
-                )
-            except Exception as e:  # 读不到列表页是失败，不是“这一年读完了”：抛出去，运行记为失败（以前 break，被当作读到底）
-                transport.note_error()
-                logger.error(f"[Roche] 列表页抓取失败: {target_url} | {e}")
-                raise
-            transport.note_page(page)
-
-            if not page.status or not (200 <= page.status < 300):
-                raise FabricError("source_read_failed",
-                                   f"Roche 列表页读取失败：{year} 年第 {page_num} 页返回 HTTP {page.status}（不当作读到底）")
-
-            page_articles = _parse_list_page(page, collected_urls, year, page_num)
+        for page_num in range(first_page if year == first_year else 1, max_pages_per_year + 1):
+            target_url = list_page_url(start_url, year, page_num)
+            if gate:
+                gate(target_url)  # 额度、期限用完就停在这一页的页首，续读位置就是这一页
+            page_articles = _parse_list_page(_open_list_page(target_url, year, page_num), collected_urls, year, page_num)
             if not page_articles:
                 logger.info(f"[Roche] 年份 {year} 第 {page_num} 页无新数据，跳至下一年")
                 break
+            year_had_articles = True
+            if progress is not None:
+                progress["url"] = target_url  # 读取方据此记续读位置：这一页、页内第几条
 
             # 列表页抓完立即逐条抓详情页并 yield
             for art in page_articles:
                 position += 1
-                if position <= resume_at:
-                    yield _article_record(art, "")
-                    continue
-                logger.info(f"[Roche] 详情页 {art['source_url']}")
-                try:
-                    body = _fetch_detail(art["source_url"])
-                except ItemUnreadable as unread:
-                    yield unread  # 不是抛出：抛出会结束这个生成器。读取方（fetch.site_crawler）记下这一篇，再要下一篇
-                    continue
-
-                yield _article_record(art, body)
-
-                total_yielded += 1
+                item = _article_record(art, "") if position <= resume_at else _article_or_unread(art)
+                yield item  # 读不到的一篇是 ItemUnreadable：交给读取方（fetch.site_crawler）记下，再要下一篇
+                if position > resume_at and not isinstance(item, ItemUnreadable):
+                    total_yielded += 1
                 if max_articles > 0 and total_yielded >= max_articles:
                     return
 
-
-        if max_articles > 0 and total_yielded >= max_articles:
-            break
+        if daily and year_had_articles:
+            break  # 日常增量：读到有新闻稿的那一年的首页就够了

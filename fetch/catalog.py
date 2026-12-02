@@ -62,6 +62,9 @@ class CollectionSpec:
     verified: bool = False  # 只有对真实来源跑通过的才写 True；默认 False，忘了写不会被当成实测过
     blocked_reason: str | None = None
     interval_spread: float = 0.0  # 大于 0：间隔在 min_interval_seconds 到它加这个数之间随机（fetch.rate.wait）
+    # 整个来源的标签（/api/fabric/collection/catalog 原样给出）。PERIPHERAL 标签（低优/外围）的来源照常采、照常可读，
+    # 但检索（store.retrieval.search）不点名就不收它，免得大量非医药材料挤进核心医药检索
+    labels: tuple[str, ...] = ()
 
     @property
     def fetchable(self) -> bool:
@@ -90,11 +93,17 @@ HKEX_INTERVAL = 2.0
 CNINFO_INTERVAL = 5.0
 
 
+PERIPHERAL = "低优/外围"  # 来源标签：外围材料，检索不点名不收（CollectionSpec.labels）
+# fda.gov（新闻稿、安全通讯、两份整份文件同一个限速组；组的间隔取目录里排在前面的 fda_press 那一行）：多页历史回填时 2 秒一次
+# 太密，放宽到 3.5～5 秒随机（2026-12-02）
+FDA_GOV_INTERVAL, FDA_GOV_SPREAD = 3.5, 1.5
+
+
 def _site(source_id, name, *, evidence, group, coverage, interval=2.0, incremental=_NEWEST_FIRST,
-          backfill=False, spread=0.0):
+          backfill=False, spread=0.0, labels=()):
     """站点插件（site_crawler，站点配置在 fetch/sites/*）的来源：已接通、未经本系统对原站实测（verified=False）。"""
     return CollectionSpec(source_id, name, "active", "site_crawler", evidence, incremental, group, interval,
-                          _SITE_MODES, coverage, backfill=backfill, interval_spread=spread)
+                          _SITE_MODES, coverage, backfill=backfill, interval_spread=spread, labels=tuple(labels))
 
 
 def _declared(source_id, name, evidence, group, interval=1.0, blocked_reason=None):
@@ -192,8 +201,9 @@ SPECS: tuple[CollectionSpec, ...] = (
     _site("phirda_healthcare_reform", "中国药促会·医改专题", evidence=("policy",), group="phirda.com",
           coverage={"metadata": "专题页", "fulltext": "正文"}),
     _site("fda_press", "FDA Press Announcements", evidence=("regulatory_notice",), group="fda.gov",
-          coverage={"metadata": "新闻稿页", "fulltext": "正文"}),
-    _site("fda_drug_safety", "FDA Drug Safety Communications", evidence=("regulatory_notice",), group="fda.gov", coverage={"metadata": "安全通讯页", "fulltext": "正文"}),
+          coverage={"metadata": "新闻稿页", "fulltext": "正文"}, interval=FDA_GOV_INTERVAL, spread=FDA_GOV_SPREAD),
+    _site("fda_drug_safety", "FDA Drug Safety Communications", evidence=("regulatory_notice",), group="fda.gov", coverage={"metadata": "安全通讯页", "fulltext": "正文"},
+          interval=FDA_GOV_INTERVAL, spread=FDA_GOV_SPREAD),
     # openFDA 的两个接口（query=records）：与 fda_crl 同属 openFDA，不能仅凭端点不同算两份独立证实
     _site("fda_api_drug_label", "openFDA 药品说明书（drug/label）", evidence=("regulatory_label",), group="api.fda.gov", interval=0.5, coverage={"metadata": "说明书接口记录", "fulltext": "接口字段"}),
     _site("fda_api_enforcement", "openFDA 药品召回执行报告（drug/enforcement）", evidence=("regulatory_notice",),
@@ -224,9 +234,9 @@ SPECS: tuple[CollectionSpec, ...] = (
           coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}),
     _site("medrxiv", "medRxiv", evidence=("preprint",), group="biorxiv.org", interval=1.0,
           coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}),
-    # 官方接口 export.arxiv.org；使用条款：两次请求至少隔 3 秒
+    # 官方接口 export.arxiv.org；使用条款：两次请求至少隔 3 秒。q-bio 全类约八成不是医药论文：标“低优/外围”，检索不点名不收
     _site("arxiv", "arXiv q-bio", evidence=("preprint",), group="arxiv.org", interval=3.0,
-          coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}),
+          coverage={"metadata": "接口记录", "abstract": "摘要", "fulltext": "不抓"}, labels=(PERIPHERAL,)),
     # SEC EDGAR filing 原文（官方 Archives；User-Agent 写明身份）。一家公司一组
     _site("sec_filings", "SEC EDGAR 定期报告（10-K / 10-Q / 20-F）", evidence=("corporate_filing",), group="sec.gov", interval=1.0, coverage={"metadata": "filing 清单", "fulltext": "主文件转文字"},
           incremental=_BY_GROUP, backfill=True),
@@ -397,6 +407,8 @@ WATCHES = (
     # M62/M63：整份重读，读到底。接口版约 295 页 / 490 页；整份文件一个请求。刷新频率：官方文件 Drugs@FDA 每个工作日、橙皮书每月、
     # EMA 每天两次更新；这里 FDA 批准记录一周一次、橙皮书也一周一次（定时间隔上限 7 天）、EMA 一天一次
     _watch("fda-drugsfda", "fda_api_drugsfda", seconds=120, cadence=7 * 86400),
+    # 橙皮书接口版 2026-12-02 停采（清单 off、定时抓取开关关）：openFDA 读到第 43,100 条后端回 500；整份文件版（下一行）
+    # 是它的严格超集（产品之外还有专利、独占期），只留整份文件版
     _watch("fda-orangebook", "fda_api_orangebook", seconds=120, cadence=7 * 86400),
     _watch("fda-drugsfda-files", "fda_drugsfda_files", seconds=120, cadence=7 * 86400),
     _watch("fda-orangebook-files", "fda_orangebook_files", seconds=120, cadence=7 * 86400),

@@ -660,8 +660,10 @@ def _cursor(request):
 
 def _cursor_extra(request) -> dict:
     """续读位置里新格式的几项：page（列表第几页，从 0 数）、row（页内第几条）、pu（这一页的网址，只有按“下一页”链接翻页的
-    站点记）、nx（接口站点这一页的接口地址，只许 api.fda.gov）。老格式（只有 i、a、p）这几项都是 None。"""
+    站点记）、nx（接口站点这一页的接口地址，只许 api.fda.gov，或站点配置 resume_prefix 写明的列表地址开头，如 Roche
+    按年份、页的列表页）。老格式（只有 i、a、p）这几项都是 None。"""
     extra = {"page": None, "row": 0, "pu": None, "nx": None, "anchor": None}
+    prefixes = tuple(p for p in (OPENFDA_PREFIX, (SITE_PROFILES.get(request.source_id) or {}).get("resume_prefix")) if p)
     if not request.continuation:
         return extra
     try:
@@ -672,7 +674,7 @@ def _cursor_extra(request) -> dict:
                 if extra[key] < 0:
                     raise ValueError(key)
         extra["page"] = extra["page"] if "page" in value else None
-        for key, ok in (("pu", lambda text: text.startswith("https://")), ("nx", lambda text: text.startswith(OPENFDA_PREFIX)),
+        for key, ok in (("pu", lambda text: text.startswith("https://")), ("nx", lambda text: text.startswith(prefixes)),
                         ("anchor", lambda text: 0 < len(text) <= 2000)):
             if value.get(key) is not None:
                 if not (isinstance(value[key], str) and ok(value[key])):

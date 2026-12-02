@@ -2,6 +2,8 @@
 
 按提交时间从新到旧，一页 100 条。arXiv 的使用条款要求两次请求至少隔 3 秒、不并发：间隔写在来源目录里
 （fetch/catalog.py 的 arxiv 一行），所有请求都走 fetch.transport.get。一篇论文（去掉版本号的 arXiv 号）一条记录。
+请求头带一个写明用途的 User-Agent（USER_AGENT）：不带时 httpx 发的是默认的 python-httpx/版本号，2026-12-02 接口回了一次
+403、入口被停住（站点拒绝）。来源目录里这个来源标着“低优/外围”（q-bio 全类，多数不是医药论文），检索默认不收它。
 """
 import re
 import xml.etree.ElementTree as ET
@@ -13,6 +15,8 @@ SITE_KEY = "arxiv"
 API = "https://export.arxiv.org/api/query"
 ATOM = "{http://www.w3.org/2005/Atom}"
 PAGE = 100
+# 项目通用名和用途，不写人名、邮箱
+USER_AGENT = "BioRadar-DataFabric/1.0 (public research data collection; low-rate, one request per 3 s)"
 
 
 def _text(entry, tag):
@@ -22,7 +26,8 @@ def _text(entry, tag):
 def iter_arxiv(api):
     for start in range(0, api.get("max_results", 500), PAGE):
         response = transport.get(API, {"search_query": api["search_query"], "sortBy": "submittedDate",
-                                       "sortOrder": "descending", "start": start, "max_results": PAGE}, timeout=60)
+                                       "sortOrder": "descending", "start": start, "max_results": PAGE}, timeout=60,
+                                 headers={"User-Agent": USER_AGENT})
         response.raise_for_status()
         entries = ET.fromstring(response.content).findall(ATOM + "entry")
         for entry in entries:

@@ -199,7 +199,9 @@ def store_original(content: bytes, identifier: str, source_site: str, file_ext: 
 # 正常的页面一两秒就回来；个别节点会让连接或握手卡住：实测服务器到 fda.gov 的 Akamai 节点（23.35.148.x 一组，
 # 解析会随时间换组）有时一半以上的新连接卡住，卡住就是一直没有回音，干等 30 秒再来两次要 90 秒。所以超时短、
 # 多发几次（每次是一条新连接）。
-SIMPLE_FETCH_TIMEOUT = (3, 6)
+# 连接超时含域名解析：系统 DNS 里配着 8.8.8.8，境内站点（药促会）偶尔 3 秒内解析不完（2026-12-02 两个栏目“Resolving timed out after 3001 milliseconds”），
+# 连接超时放宽到 10 秒，够解析器换一个服务器再问一次；读取超时不变。
+SIMPLE_FETCH_TIMEOUT = (10, 6)
 SIMPLE_FETCH_TRIES = 4
 CONNECT_SECONDS = 10  # 下载附件时，建立连接（含 TLS 握手）最多等几秒，见 download_pdf
 

@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import text
 
-from fetch.catalog import RETIRED
+from fetch.catalog import CATALOG, PERIPHERAL, RETIRED
 from store import index_pieces, records
 from store import index_publication as index
 from store.record_models import FabricError
@@ -254,9 +254,16 @@ def _without_retired(sources):
     return tuple(s for s in sources if s not in RETIRED), excluded
 
 
+def _peripheral(source_id) -> bool:
+    """来源目录里标着“低优/外围”的来源（如 arXiv q-bio）：检索不点名就不收。"""
+    spec = CATALOG.get(source_id)
+    return spec is not None and PERIPHERAL in spec.labels
+
+
 def _configured_targets(sources, scopes, is_demo):
-    """The enabled index targets the search selects by source, business scope and demo flag."""
-    configured = [t for t in index.targets() if (not sources or t.source_id in sources)
+    """The enabled index targets the search selects by source, business scope and demo flag. No sources named:
+    peripheral sources (catalog label 低优/外围) are left out; named explicitly they are searched."""
+    configured = [t for t in index.targets() if (t.source_id in sources if sources else not _peripheral(t.source_id))
                   and (not scopes or t.source_scope in scopes) and (is_demo is None or t.is_demo == is_demo)]
     if not configured:
         raise FabricError("search_scope_empty", "所选来源没有配置索引目标", 422)

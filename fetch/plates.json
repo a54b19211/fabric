@@ -1,5 +1,5 @@
 {
-"version": "plates.2026-12-02.2",
+"version": "plates.2026-12-02.3",
 "plates": [
 {"watch_id": "ct-drug-trials", "tier": "must", "plate": "全球干预性药物类试验（药物、生物制品、基因治疗、组合产品），不限地点", "since": null, "total_from": "api", "tolerance": 0.005},
 {"watch_id": "fda-crl", "tier": "must", "plate": "FDA 完整回应函全部", "since": null, "total_from": "site", "tolerance": 0},
@@ -54,7 +54,7 @@
 {"watch_id": "fda-press", "tier": "may", "plate": "最新新闻稿", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "fda-drug-safety", "tier": "may", "plate": "最新安全通讯", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "fda-drugsfda", "tier": "may", "plate": "美国药监局批准记录全部（接口，一个申请号一条，约 2.9 万）", "since": null, "total_from": "none", "tolerance": 0},
-{"watch_id": "fda-orangebook", "tier": "may", "plate": "美国橙皮书产品全部（接口，约 4.9 万）", "since": null, "total_from": "none", "tolerance": 0},
+{"watch_id": "fda-orangebook", "tier": "off", "plate": "不采：openFDA 读到第 43,100 条后端回 500；整份文件版（fda-orangebook-files）是它的严格超集，只留整份文件版", "since": null, "total_from": null, "tolerance": null},
 {"watch_id": "fda-drugsfda-files", "tier": "may", "plate": "美国批准记录整份文件（批准函网址）", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "fda-orangebook-files", "tier": "may", "plate": "橙皮书整份文件（专利和独占期）", "since": null, "total_from": "none", "tolerance": 0},
 {"watch_id": "ema-medicines", "tier": "may", "plate": "欧洲药监局药品总表全部（人用、兽用，约 2765）", "since": null, "total_from": "none", "tolerance": 0},
