@@ -53,6 +53,31 @@ def test_local_number_right_after_the_phone_label_is_removed():
     assert "12345678" not in out["text"] and "工作日" in out["text"] and "技术支持" in out["text"]
 
 
+@pytest.mark.parametrize("source,line,value", [
+    ("cde", "如有疑问请及时致电咨询，咨询电话：（010）00000000－123。", "00000000"),
+    ("cde", "联系电话：00000000-123。", "00000000"),
+    ("cde", "联系电话： 00000000、00001。", "00000000"),
+    ("nmpa", "监督电话：（0000）0000000、00000", "0000000"),
+    ("nmpa", "监督电话： 0571- 00000000", "00000000"),
+    ("nmpa", "监督电话：123-45678", "45678"),
+    ("sec_8k", "Stockholm Sweden Tel: +46 (0)8 000 0000 ADR Depositary", "000 0000"),
+    ("sec_8k", "Tel: +46 (0) 8 000 0000 A copy", "000 0000"),
+])
+def test_more_shapes_from_the_queue(source, line, value):
+    out = ct.clean_markdown("# T\n\n" + line + "\n", source_id=source)
+    assert value not in out["text"], (line, out["text"])
+    assert "－123" not in out["text"] and "-123" not in out["text"]  # 分机号跟着去
+
+
+@pytest.mark.parametrize("line", [
+    "电话会议于 2024 年召开。",
+    "（2024）年度报告，第 12345678 号。",
+    "| 001 | 肌苷片 | 某药业有限公司 | 12000000000-01 |",  # 生产批号：11 位数后接“-01”，不是手机
+])
+def test_label_and_bracket_rules_leave_other_numbers(line):
+    assert ct._CONTACT_VALUE.search(line) is None, line
+
+
 @pytest.mark.parametrize("source,value", [
     ("medrxiv", "author.one@example.invalid"), ("biorxiv", "author.one@example.invalid"),
     ("phirda_industry", "138" + "0" * 8), ("phirda_rd", "138" + "0" * 8)])
