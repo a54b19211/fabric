@@ -204,6 +204,11 @@ SPECS: tuple[CollectionSpec, ...] = (
           coverage={"metadata": "新闻稿页", "fulltext": "正文"}, interval=FDA_GOV_INTERVAL, spread=FDA_GOV_SPREAD),
     _site("fda_drug_safety", "FDA Drug Safety Communications", evidence=("regulatory_notice",), group="fda.gov", coverage={"metadata": "安全通讯页", "fulltext": "正文"},
           interval=FDA_GOV_INTERVAL, spread=FDA_GOV_SPREAD),
+    # 警告信（新来源，12-02）：列表走官网表格的数据接口，一封信一页。www.fda.gov 的 robots.txt 写 Crawl-Delay 30：
+    # 同一限速组 fda.gov 里按最严的间隔排队（fetch.rate.group_for_url），这一组的请求两次至少隔 30 秒。全站约 3,838 封
+    _site("fda_warning_letters", "FDA 警告信（Warning Letters）", evidence=("regulatory_letter",), group="fda.gov",
+          interval=30.0, backfill=True,
+          coverage={"metadata": "列表接口：发布日期、发信日期、公司、签发办公室、主题", "fulltext": "信文网页（联系人由清洗去掉）"}),
     # openFDA 的两个接口（query=records）：与 fda_crl 同属 openFDA，不能仅凭端点不同算两份独立证实
     _site("fda_api_drug_label", "openFDA 药品说明书（drug/label）", evidence=("regulatory_label",), group="api.fda.gov", interval=0.5, coverage={"metadata": "说明书接口记录", "fulltext": "接口字段"}),
     _site("fda_api_enforcement", "openFDA 药品召回执行报告（drug/enforcement）", evidence=("regulatory_notice",),
@@ -404,6 +409,8 @@ WATCHES = (
     _watch("fda-drug-safety", "fda_drug_safety",
            "https://www.fda.gov/drugs/drug-safety-and-availability/drug-safety-communications", records=30),
     _watch("ema-news", "ema", records=20, cadence=6 * _H),
+    # 警告信：从新到旧，连续读到已存的就停；30 秒一封，一段 120 秒读三四封，一个周期读够新发的几段
+    _watch("fda-warning-letters", "fda_warning_letters", records=20, seconds=120, cadence=12 * _H),
     # M62/M63：整份重读，读到底。接口版约 295 页 / 490 页；整份文件一个请求。刷新频率：官方文件 Drugs@FDA 每个工作日、橙皮书每月、
     # EMA 每天两次更新；这里 FDA 批准记录一周一次、橙皮书也一周一次（定时间隔上限 7 天）、EMA 一天一次
     _watch("fda-drugsfda", "fda_api_drugsfda", seconds=120, cadence=7 * 86400),

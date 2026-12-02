@@ -36,6 +36,7 @@ STOP_AT_KNOWN = {
     "biorxiv", "medrxiv", "arxiv", "sec_filings", "sec_8k", "hkex_reports", "rss_press", "ema",
     "cde_ctr",  # M56：登记平台，列表从新到旧，默认关闭
     "cninfo",  # M50：巨潮 A 股公告，一家公司一组
+    "fda_warning_letters",  # 12-02：FDA 警告信，列表按发布日期从新到旧
 }
 
 
@@ -289,7 +290,9 @@ def test_every_known_host_maps_to_its_catalog_rate_group():
     assert rate.group_for_url("https://clinicaltrials.gov/api/v2/studies").source_id == "clinicaltrials"
     assert rate.group_for_url("https://www.ebi.ac.uk/europepmc/x").source_id == "europe_pmc"
     assert rate.group_for_url("https://data.sec.gov/api/xbrl/x").min_interval_seconds == 1.0
-    assert rate.group_for_url("https://api.fda.gov/x").source_id == "fda_crl"  # 最长后缀优先
+    # 最长后缀优先；同一个限速组取间隔最长的来源（openFDA 几个来源里最长的是 0.5 秒）
+    assert rate.group_for_url("https://api.fda.gov/x").rate_group == "api.fda.gov"
+    assert rate.group_for_url("https://api.fda.gov/x").min_interval_seconds == 0.5
     assert rate.group_for_url("https://eutils.ncbi.nlm.nih.gov/x").source_id == "pubmed"
     assert rate.group_for_url("https://unknown.example/x") is None
 
@@ -455,7 +458,7 @@ def test_the_catalog_watches_are_valid_and_each_names_a_real_list_entry(monkeypa
 
     monkeypatch.delenv("DATAFABRIC_WATCHES", raising=False)
     found = watches()  # 配置的全部计划，不分档（调度只读 DATAFABRIC_TIERS 里的档：scheduled_watches）
-    assert len(found) == len(catalog.WATCHES) == 67
+    assert len(found) == len(catalog.WATCHES) == 68
     for item in found:
         profile = SITE_PROFILES.get(item.request.source_id)
         if profile is not None:

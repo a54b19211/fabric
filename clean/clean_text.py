@@ -312,11 +312,17 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
         return clean_field_record(text or "")
     scanner = _MarkdownBlocks()
     contacts = 0
+    letter = _LetterContacts()
     for line, offset in _lines_with_offsets(text or ""):
         if (source_id == "chictr" and _CHICTR_CONTACT.match(line.strip())) or (
                 source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
             contacts += 1
             line = ""  # 和模板行一样：删掉这行，并在此处断段
+        elif source_id == "fda_warning_letters" and (pieces := letter.pieces(line, offset)) is not None:
+            contacts += 1  # 警告信：称呼行、落款、抄送整行去；邮箱、电话、ATTN 和“联系某某”后的人名只去值（WARNING_LETTER_CONTACT_RULE）
+            for piece, at in pieces:
+                scanner.feed(piece, at)
+            continue
         elif source_id in CONTACT_VALUE_SOURCES and (pieces := _ctr_value_pieces(
                 line, offset, _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE)):
             contacts += 1  # 别的栏里夹着邮箱、电话（研究者“职称”栏填了邮箱）：只去值，人名、单位名留
@@ -329,8 +335,57 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
     body, segments = _markdown_segments(blocks)
     warnings = [] if body else ["no_body"]
     if contacts:
-        warnings.append("excluded_by_rule:" + CONTACT_RULE)
+        warnings.append("excluded_by_rule:" + (WARNING_LETTER_CONTACT_RULE if source_id == "fda_warning_letters" else CONTACT_RULE))
     return _result(body, segments, detect_language(body), scanner.removed + dropped + contacts, warnings)
+
+
+# FDA 警告信（fda_warning_letters）信文里的联系人：收信人姓名、职务读取时就没取（fetch/extractors/fda/warning_letters.py）；
+# 这里去掉称呼行（Dear Mr. X: / To Ms. Y:）、落款（Sincerely 那一段和紧跟的署名段）、抄送段（cc:），
+# 以及不管在哪一段的邮箱、电话、“ATTN:”和“contact”后面的人名（只去值）。公司名、地址、FEI 号、办公室名照留。原件保留
+WARNING_LETTER_CONTACT_RULE = "datafabric.warning_letter_contact_rule.v1"
+_LETTER_SALUTATION = re.compile(r"^(?:Dear\b[^:]{0,120}|To\s+(?:Mr|Ms|Mrs|Dr|Mx|Messrs|Sir|Madam)\b[^:]{0,100}):\s*$")
+_LETTER_SIGN = re.compile(r"^(?:Sincerely|Respectfully|Regards|Best regards)\b", re.I)
+_LETTER_CC = re.compile(r"^(?:cc|CC|Cc)\s*:")
+_LETTER_VALUE = re.compile(
+    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"
+    r"|(?<![\d-])(?:\+?1[-.\s])?(?:\(\d{3}\)\s?|\d{3}[-.\s])\d{3}[-.\s]\d{4}(?:\s*(?:x|ext\.?)\s*\d{1,5})?(?![\d-])"
+    r"|(?<=ATTN:)\s*(?:(?:Mr|Ms|Mrs|Dr)\.\s+)?[A-Z][A-Za-z'\-]+(?:\s+[A-Z]\.)?(?:\s+[A-Z][A-Za-z'\-]+){0,2}"
+    r"|(?<=contact )(?:(?:Mr|Ms|Mrs|Dr)\.\s+)[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)?")
+
+
+class _LetterContacts:
+    """一行一行地看警告信正文：pieces(行, 起点) 是 None 表示这一行原样；否则是 [(片, 起点)]，整行去掉就是 [("", 起点)]。
+    落款：Sincerely 起的这一段到空行，再加下一个不空的段（署名、职务、办公室）。抄送：cc: 起的这一段。"""
+
+    def __init__(self):
+        self.mode = None  # None / "sign"（落款段里）/ "await"（落款段完了，等署名段）/ "name"（署名段里）/ "cc"
+
+    def pieces(self, line, offset):
+        stripped = line.strip()
+        if self.mode is not None:
+            if not stripped:
+                self.mode = {"sign": "await", "await": "await", "name": None, "cc": None}[self.mode]
+                return None
+            if self.mode == "await":
+                self.mode = "name"
+            return [("", offset)]
+        if _LETTER_SIGN.match(stripped):
+            self.mode = "sign"
+            return [("", offset)]
+        if _LETTER_CC.match(stripped):
+            self.mode = "cc"
+            return [("", offset)]
+        if _LETTER_SALUTATION.match(stripped):
+            return [("", offset)]
+        spans = [m.span() for m in _LETTER_VALUE.finditer(line)]
+        if not spans:
+            return None
+        out, pos = [], 0
+        for start, end in spans:
+            out += [(line[pos:start], offset + pos), ("", offset + start)]
+            pos = end
+        out.append((line[pos:], offset + pos))
+        return out
 
 
 # ChiCTR 登记页里纯联络用途的行（和 ClinicalTrials 的 CONTACT_RULE 同一个意思）：申请注册联系人和伦理委员会联系人的
