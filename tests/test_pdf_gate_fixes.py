@@ -18,6 +18,10 @@ def test_complex_table_page():
     assert garble.complex_table_page([], rows) == "numeric_table"
     prose = ["公司于2024年1月召开董事会。", "本次会议应到董事9名。", "截至2025年6月，累计入组123例。"]
     assert garble.complex_table_page([], prose * 3) is None
+    resume = ["1978.07——1978.10 安徽巢县庙岗乡鲁集大队回乡知青；", "1984.09——1991.04 桂林市中级人民法院书记员",
+              "1991.04——1994.06 新华社桂林记者站站长", "1994.06——1997.11 新华社广西分社副社长",
+              "於 2026 年 8 月 28 日至 2028 年 12 月 31 日止期間"]
+    assert garble.complex_table_page([], resume) is None  # 简历年月、日期行不算数字表
 
 
 def test_continued_table_pages():
@@ -47,4 +51,8 @@ def test_cell_overflow_rejects_glued_header():
                                                                 (400.0, 470.0, 510.0)])
     assert attachment_parse._cell_overflow({"reader": Reader(), "tables": [table]}) == "cell_overflow"
     Reader.frags = Reader.frags[1:]
+    assert attachment_parse._cell_overflow({"reader": Reader(), "tables": [table]}) is None
+    # 整行一次画出、格间有空格、每行都这样：pdf_text 会按空格拆回各格，不算糊格
+    Reader.frags = [{"x": 101.0, "y": 500.0, "size": 10.0, "text": "审计委员会 康立（主席）、罗会远"},
+                    {"x": 101.0, "y": 480.0, "size": 10.0, "text": "提名委员会 罗会远（主席）、唐阳刚"}]
     assert attachment_parse._cell_overflow({"reader": Reader(), "tables": [table]}) is None

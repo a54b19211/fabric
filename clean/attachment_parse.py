@@ -392,13 +392,14 @@ def _cell_overflow(read) -> str | None:
     糊成一格这类（主人 12-03 坏例④），文字层分不开，记 cell_overflow，交 MinerU。没有竖线的地方（合并格）不算。"""
     import bisect
 
-    from clean.pdf_text import _inside, _width
+    from clean.pdf_text import _CELL_GAP, _inside, _width
 
     reader = read.get("reader")
     if reader is None:
         return None
     for table in read.get("tables") or []:
-        xs, _, _, vs = table
+        xs, ys, _, vs = table
+        over, splittable = 0, 0
         for f in reader.frags:
             body = (f.get("text") or "").strip()
             if not body or not _inside(f, table):
@@ -409,7 +410,12 @@ def _cell_overflow(read) -> str | None:
             edge = xs[c + 1]
             wall = any(abs(x - edge) <= 2.5 and y0 - 2.5 <= f["y"] <= y1 + 2.5 for x, y0, y1 in vs)
             if wall and edge < xs[-1] and f["x"] + _width(body, f["size"]) > edge + f["size"]:
-                return "cell_overflow"
+                over += 1
+                parts = _CELL_GAP.split(body)
+                splittable += 2 <= len(parts) <= len(xs) - 1 - c
+        # 整行一次画出、各格之间有空格、而且一半以上的行都这样：clean.pdf_text 会按空格拆回各格（B11 #17），不算糊格
+        if over and not (splittable == over and splittable >= max(2, (len(ys) - 1) // 2)):
+            return "cell_overflow"
     return None
 
 
