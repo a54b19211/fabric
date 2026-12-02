@@ -135,7 +135,24 @@ def page(plans: list[str], paths: list[str], cursor: str | None = None) -> dict:
              for s in more}
     after = {**positions, **{s: v for s, v in moved.items() if v is not None}}
     done = all(after.get(s) == 0 for s in more) or not more
+    _gate_cells(engine, taken)
     return {"rows": [shape(r) for r in taken], "cursor": None if done else make_cursor(after)}
+
+
+HELD_CELL = "（解析未过门：正文不给，看原件）"
+
+
+def _gate_cells(engine, rows: list[dict]) -> None:
+    """没过 PDF 解析质量门的 PDF 版本（clean/parse_gate.py）：正文那几列（facts.text）换成"解析未过门"。"""
+    from clean import parse_gate
+
+    if not rows or not any(parse_gate.blocked_path(p) for r in rows for p in (r.get("vals") or {})):
+        return
+    with engine.begin() as conn:
+        held = parse_gate.held(conn, [r["version_id"].strip() for r in rows])
+    for r in rows:
+        if r["version_id"].strip() in held:
+            r["vals"] = {p: (HELD_CELL if parse_gate.blocked_path(p) else v) for p, v in (r.get("vals") or {}).items()}
 
 
 def shape(row: dict) -> dict:
@@ -148,6 +165,12 @@ def value(version_id: str, path: str) -> dict:
     """点开一个被截断的单元格：这一条版本里这个键路径的全文（主键读一行）。"""
     if not re.fullmatch(r"[0-9a-f]{64}", version_id) or not PATH.match(path):
         raise FabricError("bad_request", "版本号或键路径不合规", 422)
+    from clean import parse_gate
+
+    if parse_gate.blocked_path(path):
+        with records.fabric_engine().begin() as conn:
+            if parse_gate.held(conn, [version_id]):
+                return {"text": HELD_CELL, "parse_gate": "解析未过门"}
     sql = "SELECT payload #> string_to_array(:p, '.') AS v FROM fabric_versions WHERE version_id = :v"
     rows = inventory._run(records.fabric_engine(), sql, {"p": path, "v": version_id}, TIMEOUT)
     if not rows:

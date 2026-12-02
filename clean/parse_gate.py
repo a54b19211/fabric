@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 from sqlalchemy import text
@@ -193,6 +194,59 @@ def screen(result: dict, *, nested: bool) -> dict:
         "PDF 附件过 PDF 解析质量门（" + RULES_VERSION + "）：state=held_by_parse_gate 是这一文种和解析通道还没过门"
         "（暂缓）或解析失败，正文不给；表格没过门的，表格那几行换成同样长度的标记。原件照常从 /versions/{id}/original 回看")
     return result
+
+
+HELD_NOTE = "解析未过门：这份 PDF 的解析正文没过 PDF 解析质量门，不给正文；原件从 /versions/{id}/original 回看"
+# 版本里装着"从 PDF 解析/识别出来的正文"的地方（/records、/versions、/changes、/raw、家底小窗都从这里出）：
+# 投影正文 clean_text、facts 里的 text（FDA 完整回应函的 openFDA 识别文字）、原件 JSON 里的 text 字段
+TEXT_FACT_KEYS = ("text",)
+
+
+def held(conn, version_ids) -> dict:
+    """{version_id: 门结论}，只含没过门（暂缓、失败）的 PDF 版本。只读。"""
+    return {v: g for v, g in gates(conn, version_ids).items() if g["status"] != "过门"}
+
+
+def _gate_mark(gate: dict) -> dict:
+    return {"status": gate["status"], "state": "解析未过门", "doc_kind": gate.get("doc_kind"),
+            "channel": gate.get("channel"), "reason": gate.get("reason"), "rules": RULES_VERSION, "note": HELD_NOTE}
+
+
+def redact_raw(raw: str) -> str:
+    """原件 JSON 去掉正文字段（openFDA 的 text）；不是 JSON 或没有正文字段的原样返回。"""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+    if not isinstance(data, dict) or not any(k in data for k in TEXT_FACT_KEYS):
+        return raw
+    return json.dumps({k: v for k, v in data.items() if k not in TEXT_FACT_KEYS}, ensure_ascii=False)
+
+
+def redact_records(conn, records: list) -> list:
+    """一页版本（VersionRecord）里没过门的 PDF 版本：投影正文清空、facts 和定位去掉 text、原件 JSON 去掉 text，
+    标上 parse_gate（状态"解析未过门"）。别的版本原样。只读（门的状态现算）。"""
+    found = held(conn, [r.version_id for r in records]) if records else {}
+    if not found:
+        return records
+    out = []
+    for r in records:
+        gate = found.get(r.version_id)
+        if gate is None:
+            out.append(r)
+            continue
+        out.append(r.model_copy(update={
+            "clean_text": "",
+            "facts": {k: v for k, v in (r.facts or {}).items() if k not in TEXT_FACT_KEYS},
+            "field_locators": {k: v for k, v in (r.field_locators or {}).items() if k not in TEXT_FACT_KEYS},
+            "raw_content": redact_raw(r.raw_content),
+            "parse_gate": _gate_mark(gate)}))
+    return out
+
+
+def blocked_path(path: str) -> bool:
+    """家底小窗的键路径是不是正文（facts.text 及其下面）。"""
+    return any(path == "facts." + k or path.startswith("facts." + k + ".") for k in TEXT_FACT_KEYS)
 
 
 def summary(conn) -> dict:

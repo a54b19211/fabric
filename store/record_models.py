@@ -188,6 +188,8 @@ class VersionRecord(Model):
     published_seq: int
     migration: dict[str, Any] | None = None  # 按旧编号读 legacy 版本时附上它迁成了什么（不存进版本）
     document_evidence: dict[str, Any] | None = None  # fetch/document_evidence.py：材料性质、全文、文档关联
+    # 读出时现算（不存进版本）：没过 PDF 解析质量门的 PDF 版本标"解析未过门"，正文字段已去掉（clean/parse_gate.py）
+    parse_gate: dict[str, Any] | None = None
 
     @model_validator(mode="before")
     @classmethod

@@ -216,6 +216,12 @@ def raw(
     cutoff: datetime,
 ):
     record = _call(_read_version, version_id, source_id, source_record_id, is_demo, mode, cutoff)
+    if record.parse_gate:  # 没过 PDF 解析质量门：原件 JSON 里的正文字段已去掉（clean/parse_gate.py），摘要按给出的内容算
+        import hashlib
+
+        return Response(content=record.raw_content, media_type=record.raw_media_type, headers={
+            "X-Content-SHA256": hashlib.sha256(record.raw_content.encode()).hexdigest(),
+            "X-Original-SHA256": record.raw_sha256, "X-Parse-Gate": "held"})
     return Response(
         content=record.raw_content,
         media_type=record.raw_media_type,

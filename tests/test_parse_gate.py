@@ -83,3 +83,30 @@ def test_screen_holds_and_masks(monkeypatch):
 def test_fda_crl_is_gated():
     kind, chan = parse_gate.PDF_TEXT_SOURCES["fda_crl"]
     assert parse_gate.decide(kind, chan, "parsed")["status"] == "暂缓"
+
+
+def _crl(version_id):
+    from store.record_models import VersionRecord
+
+    return VersionRecord.model_construct(
+        source_id="fda_crl", source_record_id="r", version_id=version_id, title="t", clean_text="PDF 识别正文",
+        raw_content='{"text": "PDF 识别正文", "file_name": "CRL_X.pdf"}', raw_sha256="s" * 64,
+        facts={"text": "PDF 识别正文", "file_name": "CRL_X.pdf"}, field_locators={"text": {"json_pointer": "/text"}},
+        parse_gate=None)
+
+
+def test_records_of_held_pdf_versions_lose_their_text(monkeypatch):
+    held = parse_gate.decide(*parse_gate.PDF_TEXT_SOURCES["fda_crl"], "parsed")
+    monkeypatch.setattr(parse_gate, "gates", lambda conn, ids: {"a" * 64: held})
+    out = parse_gate.redact_records(None, [_crl("a" * 64), _crl("b" * 64)])
+    gone, kept = out
+    assert gone.clean_text == "" and "text" not in gone.facts and "text" not in gone.field_locators
+    assert "PDF 识别正文" not in gone.raw_content and "CRL_X.pdf" in gone.raw_content
+    assert gone.facts["file_name"] == "CRL_X.pdf" and gone.parse_gate["state"] == "解析未过门"
+    assert kept.clean_text == "PDF 识别正文" and kept.parse_gate is None
+
+
+def test_inventory_text_path_is_blocked():
+    assert parse_gate.blocked_path("facts.text") and parse_gate.blocked_path("facts.text.0")
+    assert not parse_gate.blocked_path("facts.file_name") and not parse_gate.blocked_path("title")
+    assert parse_gate.redact_raw("<xml/>") == "<xml/>"

@@ -135,7 +135,22 @@ def details(engine, source_id: str, version_ids: list[str], fields: list[str] | 
     names = attachment_names(engine, source_id, {i for row in rows.values() for i in (row["attachments"] or [])[:ATTACHMENTS]}, timeout)
     for row in rows.values():
         row["attachment_names"] = [names.get(i) or i.rsplit("/", 1)[-1] for i in (row["attachments"] or [])[:ATTACHMENTS]]
+    _gate_bodies(engine, source_id, rows)
     return rows
+
+
+def _gate_bodies(engine, source_id: str, rows: dict) -> None:
+    """没过 PDF 解析质量门的 PDF 版本（clean/parse_gate.py）：正文开头不给，写"解析未过门"。
+    只有正文本身是 PDF 识别文字的来源（PDF_TEXT_SOURCES，如 fda_crl）这里有正文；PDF 附件的版本这一栏本来就是空的。"""
+    from clean import parse_gate
+
+    if source_id not in parse_gate.PDF_TEXT_SOURCES or not rows:
+        return
+    if parse_gate.decide(*parse_gate.PDF_TEXT_SOURCES[source_id], "parsed")["status"] == "过门":
+        return  # 这类来源整格一个结论，不用逐版本查库
+    for version_id in rows:
+        rows[version_id]["body"] = "（解析未过门：正文不给，看原件）"
+        rows[version_id]["parse_gate"] = "解析未过门"
 
 
 def attachment_names(engine, source_id: str, record_ids: set[str], timeout: str = TIMEOUT) -> dict[str, str]:

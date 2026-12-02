@@ -317,7 +317,8 @@ def _insert_version(conn, run, item, projected, version_id, fp, seq, now, availa
         VALUES (:id,:source,:demo,:record,:kind,:now,:now,:proof,:seq,:fp,:replaced,CAST(:payload AS jsonb))"""),
         {"id": version_id, "source": run["source_id"], "demo": run["is_demo"], "record": item.source_record_id,
          "kind": item.record_kind, "now": now, "proof": available_at.upper_bound() if available_at else None,
-         "seq": seq, "fp": fp, "replaced": replaced_by, "payload": payload.model_dump_json()})
+         "seq": seq, "fp": fp, "replaced": replaced_by,
+         "payload": payload.model_dump_json(exclude={"parse_gate"})})  # parse_gate 只在读出时现算，不存
     conn.execute(text(_DERIVE + " FROM fabric_versions WHERE version_id=:id"), {"id": version_id})
 
 
@@ -704,6 +705,7 @@ def list_records(source_id, is_demo, mode, cutoff, *, run_id=None, source_record
             + term_filter + " ORDER BY source_record_id LIMIT :limit"),
             {**params, "last": last, "limit": limit + 1}).mappings().all()
         items, more = _page(rows, limit)
+        items = _gated(conn, items)
         coverage = {"max_seq": max_seq, "has_more": more}
         if window:
             coverage["window_coverage"], coverage["truncated_intervals"] = _window_receipts(
@@ -728,7 +730,15 @@ def read_version(version_id, source_id, source_record_id, is_demo, mode, cutoff)
         record = VersionRecord.model_validate(row["payload"])
         if source_id == "legacy_documents":
             record = _with_legacy_alias(conn, record, mode, cutoff)
-        return record
+        return _gated(conn, [record])[0]
+
+
+def _gated(conn, items):
+    """PDF 解析质量门（clean/parse_gate.py）：一页版本里没过门的 PDF 版本去掉正文字段、标"解析未过门"。
+    /records、/versions、/versions/{id}、/versions/{id}/raw、/changes 都经这里；原件文件 /versions/{id}/original 只用 facts 里的路径和摘要。"""
+    from clean import parse_gate
+
+    return parse_gate.redact_records(conn, items)
 
 
 def _with_legacy_alias(conn, record, mode, cutoff):
@@ -769,6 +779,7 @@ def list_changes(source_id, is_demo, *, after=0, limit=25):
             {"source": source_id, "demo": is_demo, "after": after, "max_seq": max_seq, "limit": limit + 1},
         ).mappings().all()
         items, more = _page(rows, limit)
+        items = _gated(conn, items)
         return {"schema_version": "datafabric.history.changes.v1",
                 "items": [item.model_dump(mode="json") for item in items], "max_seq": max_seq,
                 "next_after": items[-1].published_seq if more else max_seq}
@@ -783,7 +794,8 @@ def versions_by_id(version_ids):
         rows = conn.execute(text(
             "SELECT v.payload FROM fabric_versions v JOIN fabric_sources s ON s.source_id=v.source_id "
             "WHERE v.version_id=ANY(:ids) AND s.read_enabled"), {"ids": list(version_ids)}).mappings().all()
-    items, more = _page(rows, len(rows))
+        items, more = _page(rows, len(rows))
+        items = _gated(conn, items)
     if more:
         raise FabricError("response_budget", "这些版本合起来超过响应上限，分几次取", 413)
     found = {item.version_id for item in items}
