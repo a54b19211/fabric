@@ -38,7 +38,7 @@ def test_the_plates_file_and_the_watches_match_one_to_one():
     found = plates.lint()
     assert found["watches"] == found["in_plates"] == len(catalog.WATCHES) == 68
     assert found["missing"] == [] and found["extra"] == [] and found["tiers"] == TIER_COUNTS
-    assert plates.load()["version"] == "plates.2026-12-02.3"
+    assert plates.load()["version"] == "plates.2026-12-02.4"
 
 
 def test_the_twelve_new_cde_watches_read_the_year_entries_and_the_two_lists():
@@ -247,7 +247,7 @@ def test_the_table_has_one_row_per_watch_and_a_last_summary_and_asks_nobody_with
     by_id = {r["watch_id"]: r for r in rows}
     assert by_id["cde-ftjpz"]["verdict"] == "ok" and by_id["cde-xxgk-1-2016"]["verdict"] == "not_read"
     assert by_id["who-recent"]["verdict"] == "off"
-    assert total == {"plates": "plates.2026-12-02.3", "watches": 68, "must_ok": 1, "must_total": 32,
+    assert total == {"plates": "plates.2026-12-02.4", "watches": 68, "must_ok": 1, "must_total": 32,
                      "by_verdict": {"off": 3, "failed": 0, "not_read": 64, "unknown": 0, "ok": 1, "short": 0}}
     assert fake_table == []  # no official count asked for
 

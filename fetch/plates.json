@@ -1,5 +1,5 @@
 {
-"version": "plates.2026-12-02.3",
+"version": "plates.2026-12-02.4",
 "plates": [
 {"watch_id": "ct-drug-trials", "tier": "must", "plate": "全球干预性药物类试验（药物、生物制品、基因治疗、组合产品），不限地点", "since": null, "total_from": "api", "tolerance": 0.005},
 {"watch_id": "fda-crl", "tier": "must", "plate": "FDA 完整回应函全部", "since": null, "total_from": "site", "tolerance": 0},

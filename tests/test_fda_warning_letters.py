@@ -65,10 +65,17 @@ def test_clean_drops_contacts():
 
 def test_other_sources_untouched():
     text = "# T\n\nDear Mr. Sample:\n\nCall 301-555-0100.\n"
-    assert "301-555-0100" in clean_markdown(text, source_id="fda_press")["text"]
+    assert "Mr. Sample" in clean_markdown(text, source_id="ema")["text"]
 
 
-def test_same_group_takes_strictest_interval():
-    spec = rate.group_for_url("https://www.fda.gov/news-events/fda-newsroom/press-announcements")
-    assert spec.rate_group == "fda.gov" and spec.min_interval_seconds >= 30
-    assert rate.group_for_url("https://api.fda.gov/drug/label.json").rate_group == "api.fda.gov"
+def test_every_request_waits_for_the_30_second_gate(monkeypatch):
+    waits, got = [], []
+    monkeypatch.setattr(rate, "wait", lambda group, seconds, spread=0.0: waits.append((group, seconds)))
+
+    class Resp:
+        status_code, text = 200, PAGE
+
+    monkeypatch.setattr(wl.transport, "get", lambda url, *a, **k: got.append(url) or Resp())
+    wl._read_letter(wl.parse_row(ROW))
+    assert waits == [("fda_warning_letters", 30.0)] and len(got) == 1
+    assert rate.group_for_url(got[0]).rate_group == "fda.gov"  # 和别的 fda.gov 来源同一个门排队

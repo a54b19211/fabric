@@ -205,7 +205,7 @@ SPECS: tuple[CollectionSpec, ...] = (
     _site("fda_drug_safety", "FDA Drug Safety Communications", evidence=("regulatory_notice",), group="fda.gov", coverage={"metadata": "安全通讯页", "fulltext": "正文"},
           interval=FDA_GOV_INTERVAL, spread=FDA_GOV_SPREAD),
     # 警告信（新来源，12-02）：列表走官网表格的数据接口，一封信一页。www.fda.gov 的 robots.txt 写 Crawl-Delay 30：
-    # 同一限速组 fda.gov 里按最严的间隔排队（fetch.rate.group_for_url），这一组的请求两次至少隔 30 秒。全站约 3,838 封
+    # 和别的 fda.gov 来源同一个限速门排队（不并发），读取函数自己再加一道门，警告信的请求两次至少隔 30 秒。全站约 3,838 封
     _site("fda_warning_letters", "FDA 警告信（Warning Letters）", evidence=("regulatory_letter",), group="fda.gov",
           interval=30.0, backfill=True,
           coverage={"metadata": "列表接口：发布日期、发信日期、公司、签发办公室、主题", "fulltext": "信文网页（联系人由清洗去掉）"}),

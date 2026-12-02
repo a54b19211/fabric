@@ -290,9 +290,7 @@ def test_every_known_host_maps_to_its_catalog_rate_group():
     assert rate.group_for_url("https://clinicaltrials.gov/api/v2/studies").source_id == "clinicaltrials"
     assert rate.group_for_url("https://www.ebi.ac.uk/europepmc/x").source_id == "europe_pmc"
     assert rate.group_for_url("https://data.sec.gov/api/xbrl/x").min_interval_seconds == 1.0
-    # 最长后缀优先；同一个限速组取间隔最长的来源（openFDA 几个来源里最长的是 0.5 秒）
-    assert rate.group_for_url("https://api.fda.gov/x").rate_group == "api.fda.gov"
-    assert rate.group_for_url("https://api.fda.gov/x").min_interval_seconds == 0.5
+    assert rate.group_for_url("https://api.fda.gov/x").source_id == "fda_crl"  # 最长后缀优先
     assert rate.group_for_url("https://eutils.ncbi.nlm.nih.gov/x").source_id == "pubmed"
     assert rate.group_for_url("https://unknown.example/x") is None
 

@@ -67,9 +67,8 @@ def group_for_url(url: str):
     for spec in SPECS:
         group = spec.rate_group.lower()
         if host == group or host.endswith("." + group):
-            if best is None or len(group) > len(best.rate_group) or (
-                    len(group) == len(best.rate_group) and spec.min_interval_seconds > best.min_interval_seconds):
-                best = spec  # 最长的后缀优先；同一个限速组取间隔最长的那个来源（同站一个门，按最严的间隔，如 fda.gov 的 30 秒）
+            if best is None or len(group) > len(best.rate_group):
+                best = spec
     return best
 
 

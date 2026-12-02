@@ -5,7 +5,8 @@
 - 一封信：标题里有 MARCS-CMS 号和日期；“Delivery Method / Reference # / Product”三栏；收信公司和地址；签发办公室；信文。
 - 联系人：收信人姓名、职务不进正文（这里就不取）；信文里的称呼行、ATTN 后的人名、落款、抄送、邮箱、电话由清洗按
   clean.clean_text 的 WARNING_LETTER_CONTACT_RULE 去掉，原件保留。
-- 限速：www.fda.gov 的 robots.txt 写明 Crawl-Delay 30，同站（fda.gov 限速组）的请求排队、两次至少隔 30 秒（fetch/catalog.py）。
+- 限速：和别的 fda.gov 来源走同一个限速门（排队、不并发）；www.fda.gov 的 robots.txt 写明 Crawl-Delay 30，所以每个请求之前
+  再过一道警告信自己的门（GATE，30 秒，这台机器上所有进程共用），两次至少隔 30 秒。
 - 续读：前 resume_at 条只给占位、不发请求；列表页在一个进程里缓存 30 分钟（回填一段读三四封，不必每段重取列表）。
 """
 
@@ -18,7 +19,7 @@ from typing import Iterator
 import httpx
 from lxml import html as lxml_html
 
-from fetch import transport
+from fetch import rate, transport
 from fetch.api_fields import record
 from store.record_models import FabricError, ItemUnreadable
 
@@ -27,6 +28,7 @@ ORIGIN = "https://www.fda.gov"
 LIST_URL = ORIGIN + "/datatables/views/ajax"
 PAGE = 100
 LIST_TTL = 1800.0
+GATE, GATE_SECONDS = "fda_warning_letters", 30.0
 _VIEW_PATH = "/inspections-compliance-enforcement-and-criminal-investigations/compliance-actions-and-activities/warning-letters"
 LIST_PARAMS = {
     "_drupal_ajax": "1", "_wrapper_format": "drupal_ajax", "pager_element": "0", "view_args": "",
@@ -80,6 +82,7 @@ def _list_page(start: int) -> tuple[int, list[dict]]:
     if cached and time.monotonic() - cached[0] < LIST_TTL:
         return cached[1], cached[2]
     transport.note_list()
+    rate.wait(GATE, GATE_SECONDS)
     try:
         resp = transport.get(LIST_URL, {**LIST_PARAMS, "start": str(start), "length": str(PAGE)}, timeout=60)
     except httpx.HTTPError as exc:
@@ -213,6 +216,7 @@ def _read_letter(row: dict) -> dict:
     """读一封信；没读到重读一次（隔一个限速间隔），还不行记为读不到。被拒绝（401/403）停下。"""
     why = ""
     for _attempt in range(2):
+        rate.wait(GATE, GATE_SECONDS)
         try:
             resp = transport.get(row["url"], timeout=60)
         except httpx.HTTPError as exc:
