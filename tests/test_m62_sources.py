@@ -151,7 +151,7 @@ def test_ema_medicines_one_record_per_product_number_human_and_veterinary_with_e
     assert [r["extra"]["ema_product_number"] for r in rows] == ["EMEA/H/C/000200", "EMEA/V/C/000100"]  # 按产品号排，没有产品号的不出
     assert [r["structured_data"]["category"] for r in rows] == ["Human", "Veterinary"]
     assert rows[0]["publish_date"] == "2000-07-05" and rows[1]["publish_date"] == "2020-02-03"  # 日/月/年，不是月/日/年
-    assert rows[0]["extra"]["orphan_medicine"] == "Yes" and rows[0]["extra"]["file_total_records"] == 3
+    assert rows[0]["extra"]["orphan_medicine"] == "Yes" and "file_timestamp" not in rows[0]["extra"]  # 文件级的栏不进记录
 
 
 def test_ema_throttle_page_is_a_failed_read_not_an_empty_one(monkeypatch):

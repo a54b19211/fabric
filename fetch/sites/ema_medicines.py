@@ -45,7 +45,7 @@ def iter_ema_medicines(api):
         yield record(SITE_KEY, key, title, _day(item), _lines(title, item),
                      item.get("medicine_url") or URL, category=item.get("category") or "",
                      summary=item.get("therapeutic_indication") or "",
-                     extra={**item, "file_total_records": meta.get("total_records"), "file_timestamp": meta.get("timestamp")})
+                     extra=dict(item))  # 文件的生成时间、总条数不进每条记录：EMA 一天出两版文件，带上它们每天 2,765 条全成新版本
 
 
 CONFIG = {
