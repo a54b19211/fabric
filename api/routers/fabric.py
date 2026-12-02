@@ -223,6 +223,31 @@ def raw(
     )
 
 
+@router.get("/versions/{version_id}/original", dependencies=[Depends(require_read)])
+def original(
+    version_id: str,
+    source_id: str,
+    source_record_id: str,
+    is_demo: bool,
+    mode: Mode,
+    cutoff: datetime,
+):
+    """附件版本的原件文件本身（按 sha256 落盘的那份，核对摘要后原样给出）。PDF 解析没过质量门的附件，原件照常从这里回看。"""
+    import hashlib
+    from pathlib import Path
+
+    record = _call(_read_version, version_id, source_id, source_record_id, is_demo, mode, cutoff)
+    facts = record.facts or {}
+    path = Path(str(facts.get("store_path") or ""))
+    if facts.get("role") != "attachment" or not path.is_file():
+        raise HTTPException(status_code=404, detail={"code": "original_file_missing", "message": "这个版本没有落盘的原件文件"})
+    content = path.read_bytes()
+    if hashlib.sha256(content).hexdigest() != facts.get("sha256"):
+        raise HTTPException(status_code=409, detail={"code": "original_digest_mismatch", "message": "落盘文件和版本记的摘要对不上"})
+    media = {".pdf": "application/pdf"}.get(str(facts.get("file_ext") or "").lower(), "application/octet-stream")
+    return Response(content=content, media_type=media, headers={"X-Content-SHA256": facts["sha256"]})
+
+
 @router.get("/registry-changes", dependencies=[Depends(require_read)])
 def registry_changes(
     source_id: str,

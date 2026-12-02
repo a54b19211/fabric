@@ -182,7 +182,7 @@ def screen(result: dict, *, nested: bool) -> dict:
     result["parse_gate_rules"] = RULES_VERSION
     result.setdefault("limitations", []).append(
         "PDF 附件过 PDF 解析质量门（" + RULES_VERSION + "）：state=held_by_parse_gate 是这一文种和解析通道还没过门"
-        "（暂缓）或解析失败，正文不给；表格没过门的，表格那几行换成同样长度的标记。原件照常从 /versions/{id}/raw 回看")
+        "（暂缓）或解析失败，正文不给；表格没过门的，表格那几行换成同样长度的标记。原件照常从 /versions/{id}/original 回看")
     return result
 
 
@@ -215,6 +215,6 @@ def summary(conn) -> dict:
             cell["tables"] = g["tables"]
     return {"rules": RULES_VERSION, "conclusion": "/data/docs/开发线-2号/PDF门/结论.md",
             "meaning": {"过门": "解析正文送知识库、给抽取；表格没过门的表格遮掉",
-                        "暂缓": "解析结果不送知识库、不给抽取；原件照常能回看（/versions/{id}/raw）",
+                        "暂缓": "解析结果不送知识库、不给抽取；原件照常能回看（/versions/{id}/original，原件文件本身）",
                         "失败": "解析没有出正文；原件照常能回看"},
             "cells": sorted(cells.values(), key=lambda c: (c["doc_kind"], c["channel"]))}
