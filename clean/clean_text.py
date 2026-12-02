@@ -313,23 +313,15 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
     scanner = _MarkdownBlocks()
     contacts = 0
     letter = _LetterContacts()
+    press = _PressContacts() if source_id in PRESS_CONTACT_SOURCES else None
     for line, offset in _lines_with_offsets(text or ""):
-        if (source_id == "chictr" and _CHICTR_CONTACT.match(line.strip())) or (
-                source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
-            contacts += 1
-            line = ""  # 和模板行一样：删掉这行，并在此处断段
-        elif source_id == "fda_warning_letters" and (pieces := letter.pieces(line, offset)) is not None:
-            contacts += 1  # 警告信：称呼行、落款、抄送整行去；邮箱、电话、ATTN 和“联系某某”后的人名只去值（WARNING_LETTER_CONTACT_RULE）
-            for piece, at in pieces:
-                scanner.feed(piece, at)
+        pieces = _contact_pieces(source_id, line, offset, letter, press)
+        if pieces is None:
+            scanner.feed(line, offset)
             continue
-        elif source_id in CONTACT_VALUE_SOURCES and (pieces := _ctr_value_pieces(
-                line, offset, _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE)):
-            contacts += 1  # 别的栏里夹着邮箱、电话（研究者“职称”栏填了邮箱）：只去值，人名、单位名留
-            for piece, at in pieces:
-                scanner.feed(piece, at)
-            continue
-        scanner.feed(line, offset)
+        contacts += 1
+        for piece, at in pieces:
+            scanner.feed(piece, at)
     scanner.flush()  # 没有闭合的 <table> 也照样整块保留到结尾，不丢内容
     blocks, dropped = _apply_templates(scanner.blocks, source_id)
     body, segments = _markdown_segments(blocks)
@@ -353,6 +345,61 @@ _LETTER_VALUE = re.compile(
     r"|(?<=contact )(?:(?:Mr|Ms|Mrs|Dr)\.\s+)[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)?"
     # “please contact: Jane Doe at …”“contact Jane Doe, Compliance Officer”：名在 contact 后、后面跟 at / by / via / 逗号 / 括号
     r"|(?<=contact)(?::\s*|\s+)[A-Z][a-z'\-]+(?:\s+[A-Z]\.)?\s+[A-Z][a-z][A-Za-z'\-]*(?=\s*(?:,|\(|\bat\b|\bby\b|\bvia\b|$))")
+
+
+# 新闻稿稿末的联系人块（规矩“联系人姓名、邮箱、电话在清洗时去掉”）：“Investor Relations / Media Contact / 投资者关系 /
+# 媒体联系”这类标题行起，下面的姓名、职务、邮箱、电话整行去掉，直到下一个 Markdown 标题、一行长句（超过 160 字）、
+# 或“About …/关于…/Forward-Looking…/前瞻性…/Source:”这类另起一节的行。标题后面直接跟着人的（“Media: Jane Doe, …”）这一行也去。
+# 只对新闻稿类来源（PRESS_CONTACT_SOURCES）；企业新闻稿（M64）落成来源后把它的来源号加进来。原件保留
+PRESS_CONTACT_SOURCES = frozenset({"sec_8k", "roche", "rss_press", "fda_press", "hkex"})
+_PRESS_HEAD_WORDS = (
+    r"(?:Investor\s+Relations|Investor(?:s)?(?:\s+and\s+Media)?(?:\s+(?:Contacts?|Inquiries|Enquiries))?"
+    r"|Media(?:\s+(?:and\s+Investors?|Relations|Contacts?|Inquiries|Enquiries))?|Press(?:\s+(?:Contacts?|Office))?"
+    r"|Contacts?|For\s+(?:further\s+|more\s+)?information,?\s+(?:please\s+)?contact"
+    r"|投资者关系|投资者联系(?:人|方式)?|媒体联系(?:人|方式)?|媒体联络|媒体垂询|新闻联络(?:人)?|投資者關係|媒體聯絡|媒體查詢)")
+_PRESS_HEAD = re.compile(r"^(?:#{1,6}\s*)?(?:\*\*|__)?\s*" + _PRESS_HEAD_WORDS
+                         + r"\s*(?:\*\*|__)?\s*[:：]?\s*(?:\*\*|__)?\s*$", re.I)
+_PRESS_HEAD_INLINE = re.compile(r"^(?:\*\*|__)?\s*" + _PRESS_HEAD_WORDS + r"\s*(?:\*\*|__)?\s*[:：]\s*\S", re.I)
+_PRESS_NEXT_SECTION = re.compile(
+    r"^(?:#{1,6}\s|(?:\*\*|__)?\s*(?:About\b|关于|關於|Forward[-\s]Looking|前瞻性|Cautionary|Source\s*:|SOURCE\b|来源[:：]))",
+    re.I)
+
+
+def _contact_pieces(source_id, line, offset, letter, press):
+    """这一行里的联系人：None 表示原样；否则 [(片, 起点)]，整行去掉是 [("", 起点)]（和模板行一样在此处断段）。"""
+    if press is not None and press.drop(line):
+        return [("", offset)]  # 新闻稿稿末“投资者关系 / 媒体联系”整块：标题、姓名、职务、邮箱、电话整行去
+    if (source_id == "chictr" and _CHICTR_CONTACT.match(line.strip())) or (
+            source_id == "cde_ctr" and _CTR_CONTACT.match(line.strip())):
+        return [("", offset)]
+    if source_id == "fda_warning_letters":
+        # 警告信：称呼行、落款、抄送整行去；邮箱、电话、ATTN 和“联系某某”后的人名只去值（WARNING_LETTER_CONTACT_RULE）
+        return letter.pieces(line, offset)
+    if source_id in CONTACT_VALUE_SOURCES:
+        # 别的栏里夹着邮箱、电话（研究者“职称”栏填了邮箱）：只去值，人名、单位名留
+        return _ctr_value_pieces(line, offset, _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE)
+    return None
+
+
+class _PressContacts:
+    """drop(行) 为真表示这一行属于稿末联系人块、整行去掉。"""
+
+    def __init__(self):
+        self.inside = False
+
+    def drop(self, line):
+        stripped = line.strip()
+        if _PRESS_HEAD.match(stripped) or (_PRESS_HEAD_INLINE.match(stripped) and len(stripped) <= 160):
+            self.inside = True
+            return True
+        if not self.inside:
+            return False
+        if not stripped:
+            return True
+        if _PRESS_NEXT_SECTION.match(stripped) or len(stripped) > 160 or stripped.startswith("|"):
+            self.inside = False
+            return False
+        return True
 
 
 class _LetterContacts:

@@ -490,8 +490,10 @@ def test_contact_values_removed_for_listed_sources(source):
                   "1-800-438-1985", "650.225.1001", "+1 212-733-2323", "(852) 2522 1234", "(650 ) 225-1002", "( 650 ) 225-1003"):
         assert value not in out["text"], value
     # 数字类的正文不受影响：金额、日期、登记号、股票代码；人名和单位名照留
-    for kept in ("$1,234.5 million", "2024-05-01", "NCT04961996", "NASDAQ: ACME", "Jane Doe", "| IR |"):
+    for kept in ("$1,234.5 million", "2024-05-01", "NCT04961996", "NASDAQ: ACME", "| IR |"):
         assert kept in out["text"], kept
+    # 只去值的来源人名照留；新闻稿类来源“Media contact: …”这一行整行去（稿末联系人块）
+    assert ("Jane Doe" in out["text"]) == (source not in ct.PRESS_CONTACT_SOURCES)
     assert "excluded_by_rule:" + ct.CONTACT_RULE in out["warnings"]
     for seg in out["segments"]:  # 每一段仍是原文里的连续区间（表格行和登记平台一样整行保留、只去值，不比）
         if seg_text(out, seg).startswith("|"):
@@ -513,3 +515,52 @@ def test_contact_values_kept_for_unlisted_sources():
 ])
 def test_contact_value_pattern_leaves_ordinary_numbers(line):
     assert ct._CONTACT_VALUE.search(line) is None, line
+
+
+# ---- 新闻稿稿末联系人块整块去掉（T1-01，M64 试读发现） -----------------------------------------------------------
+
+PRESS = (
+    "# Zai Lab Announces Results\n\n"
+    "SHANGHAI and CAMBRIDGE, Mass. -- Zai Lab Limited (NASDAQ: ZLAB) today announced topline results for ZL-2306 "
+    "in NCT05535933, with revenue of $100.2 million.\n\n"
+    "## About Zai Lab\n\nZai Lab is a patient-focused biopharmaceutical company.\n\n"
+    "Investor Relations:\nChristine Chiou / Lina Zhang\n+1 (917) 226-6235 / +86 136 8257 6943\n"
+    "christine.chiou1@zailaboratory.com / lina.zhang@zailaboratory.com\n\n"
+    "**Media:**\nShaun Maccoun / Xiaoyu Chen\n+1 (857) 270-8854 / +86 185 0015 5011\n"
+    "media@zailaboratory.com\n\n"
+    "### Forward-Looking Statements\n\nThis press release contains forward-looking statements.\n"
+)
+
+
+@pytest.mark.parametrize("source", sorted(ct.PRESS_CONTACT_SOURCES))
+def test_press_release_contact_block_removed(source):
+    out = ct.clean_markdown(PRESS, source_id=source)
+    for gone in ("Christine Chiou", "Lina Zhang", "Shaun Maccoun", "Xiaoyu Chen", "zailaboratory.com",
+                 "Investor Relations", "**Media:**", "226-6235"):
+        assert gone not in out["text"], gone
+    for kept in ("Zai Lab Limited (NASDAQ: ZLAB)", "NCT05535933", "$100.2 million", "## About Zai Lab",
+                 "patient-focused", "### Forward-Looking Statements", "forward-looking statements."):
+        assert kept in out["text"], kept
+    assert "excluded_by_rule:" + ct.CONTACT_RULE in out["warnings"]
+    for seg in out["segments"]:
+        src = seg["source"]
+        assert ct.normalize_whitespace(PRESS[src["start"]:src["end"]]) == seg_text(out, seg)
+
+
+def test_press_contact_block_chinese_and_inline():
+    page = ("# 公司公告\n\n公司今日宣布 ZL-2306 获批。\n\n投资者关系：\n张三，投资者关系总监\n电话：021-61632588\n\n"
+            "Media Contact: Jane Doe, Head of Communications\n\n关于公司\n\n公司简介正文。\n")
+    out = ct.clean_markdown(page, source_id="rss_press")
+    assert "张三" not in out["text"] and "61632588" not in out["text"] and "Jane Doe" not in out["text"]
+    assert "ZL-2306 获批" in out["text"] and "关于公司" in out["text"] and "公司简介正文" in out["text"]
+
+
+def test_press_contact_block_only_for_press_sources():
+    assert "Christine Chiou" in ct.clean_markdown(PRESS, source_id="pubmed")["text"]
+
+
+def test_a_long_paragraph_after_the_heading_ends_the_block():
+    page = ("# Note\n\nContacts\n\n" + "Contacts with regulators continued throughout the year and the company "
+            "expects further discussions on the design of the confirmatory study, which remains on track for 2026 start.\n")
+    out = ct.clean_markdown(page, source_id="sec_8k")
+    assert "confirmatory study" in out["text"]
