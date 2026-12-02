@@ -28,5 +28,4 @@ fetch/sec_xbrl.py:financial_rows  50/31  XBRL fact projection with one branch pe
 fetch/who_don.py:project_who  75/27  WHO disease-outbreak page reader/projection, one branch per page section
 fetch/who_don.py:read_who  120/32  WHO disease-outbreak page reader/projection, one branch per page section
 fetch/api_fields.py:_extract_extra_value  61/23  legacy API router value extraction with one branch per response shape
-clean/mineru_local.py:parse  48/23  self-hosted MinerU client, one branch per response shape (moved from graph/extraction/llm_client.py:_mineru_parse)
 fetch/page_parser.py:route_webpage  85/14  web page router choosing among extraction routes, one branch per route

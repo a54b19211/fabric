@@ -105,3 +105,25 @@ def test_single_flight_one_request_at_a_time(tmp_path, monkeypatch):
     for t in threads:
         t.join()
     assert state["max"] == 1
+
+
+def test_waits_for_other_clients_then_gives_up(tmp_path, monkeypatch):
+    """别的机器上的请求还在算：先等；一直忙就不发，记 unavailable。"""
+    monkeypatch.setenv("DATAFABRIC_MINERU_LOCK", str(tmp_path / "lock"))
+    monkeypatch.setenv("DATAFABRIC_MINERU_WAIT_IDLE", "30")
+    pdf = tmp_path / "a.pdf"
+    pdf.write_bytes(PDF)
+    answers = iter([{"processing_tasks": 1, "queued_tasks": 0}, {"processing_tasks": 0, "queued_tasks": 0}])
+    req = httpx.Request("GET", "http://mineru.invalid/health")
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json=next(answers), request=req))
+    monkeypatch.setattr(mineru_local.time, "sleep", lambda s: None)
+    posted = []
+    monkeypatch.setattr(httpx, "post", lambda *a, **kw: posted.append(1) or httpx.Response(
+        200, json={"results": {"a": {"md_content": "x"}}}, request=req))
+    assert mineru_local.parse(str(pdf), base="http://mineru.invalid")["success"] and posted == [1]
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: httpx.Response(200, json={"processing_tasks": 1}, request=req))
+    clock = iter(range(0, 1000, 20))
+    assert not mineru_local.server_idle("http://mineru.invalid", 30, sleep=lambda s: None, now=lambda: next(clock))
+    monkeypatch.setattr(mineru_local, "server_idle", lambda base, wait: False)
+    out = mineru_local.parse(str(pdf), base="http://mineru.invalid")
+    assert out["unavailable"] is True and out["error"] == "server_busy" and posted == [1]
