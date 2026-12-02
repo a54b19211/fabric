@@ -29,6 +29,7 @@ PAGE = """<html><body><main><article id="main-content">
 <p>November 19, 2026</p><p>Dear Mr. Sample:</p>
 <p>This warning letter summarizes significant deviations at your facility (FEI 3000000001).</p>
 <p>Send your response to example-office@fda.hhs.gov or call 301-555-0100. Identify it with ATTN: Robin Placeholder in the subject line.</p>
+<p>If you have questions, please contact: Jordan Fakename at the office above, or contact the FDA Industry Systems help desk.</p>
 <p>Sincerely,<br>/S/</p><p>Pat Example<br>Director<br>Office of Manufacturing Quality</p><p>cc: Someone Else</p>
 <p>Unrelated closing paragraph that should stay.</p>
 </div></article></main></body></html>"""
@@ -54,9 +55,9 @@ def test_clean_drops_contacts():
     out = clean_markdown(rec["markdown"], source_id="fda_warning_letters")
     text = out["text"]
     for gone in ("Mr. Sample", "example-office@", "301-555-0100", "Robin Placeholder", "Pat Example", "Someone Else",
-                 "Sincerely"):
+                 "Sincerely", "Jordan Fakename"):
         assert gone not in text, gone
-    for kept in ("FEI 3000000001", "significant deviations", "Unrelated closing paragraph", "320-27-99",
+    for kept in ("FEI 3000000001", "significant deviations", "Unrelated closing paragraph", "320-27-99", "FDA Industry Systems",
                  "Example Pharma Co., Ltd"):
         assert kept in text, kept
     assert "excluded_by_rule:" + WARNING_LETTER_CONTACT_RULE in out["warnings"]

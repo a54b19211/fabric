@@ -350,7 +350,9 @@ _LETTER_VALUE = re.compile(
     r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"
     r"|(?<![\d-])(?:\+?1[-.\s])?(?:\(\d{3}\)\s?|\d{3}[-.\s])\d{3}[-.\s]\d{4}(?:\s*(?:x|ext\.?)\s*\d{1,5})?(?![\d-])"
     r"|(?<=ATTN:)\s*(?:(?:Mr|Ms|Mrs|Dr)\.\s+)?[A-Z][A-Za-z'\-]+(?:\s+[A-Z]\.)?(?:\s+[A-Z][A-Za-z'\-]+){0,2}"
-    r"|(?<=contact )(?:(?:Mr|Ms|Mrs|Dr)\.\s+)[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)?")
+    r"|(?<=contact )(?:(?:Mr|Ms|Mrs|Dr)\.\s+)[A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+)?"
+    # “please contact: Jane Doe at …”“contact Jane Doe, Compliance Officer”：名在 contact 后、后面跟 at / by / via / 逗号 / 括号
+    r"|(?<=contact)(?::\s*|\s+)[A-Z][a-z'\-]+(?:\s+[A-Z]\.)?\s+[A-Z][a-z][A-Za-z'\-]*(?=\s*(?:,|\(|\bat\b|\bby\b|\bvia\b|$))")
 
 
 class _LetterContacts:
