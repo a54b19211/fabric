@@ -367,19 +367,25 @@ class JsClickDriver(BasePaginationDriver):
         next_btn.click()
 
     @staticmethod
-    def _wait_new_list(pw_page, link_selector: str, old_first: str) -> None:
-        """翻页或跳页以后，等列表换成新的一页（第一条链接和翻页前不同）；等不到就是没翻成，不能当作读到了新的一页。"""
-        if not old_first:
+    def _links_of(pw_page, link_selector: str) -> str:
+        """这一页列表上全部链接（按顺序，换行连起来）：翻页前记下，翻页后拿来比。"""
+        return "\n".join(el.get_attribute("href") or "" for el in pw_page.query_selector_all(link_selector))
+
+    @staticmethod
+    def _wait_new_list(pw_page, link_selector: str, old_links: str) -> None:
+        """翻页或跳页以后，等列表换成新的一页（这一页的链接和翻页前不一样）；等不到就是没翻成，不能当作读到了新的一页。
+        比整页的链接、不只比第一条（12-02 化学药品目录集）：列表排序有并列，相邻两页会出现同一条；每页 70 条以下翻几十页就在
+        这里等满 10 秒停下，推断是新一页的第一条恰好和上一页的第一条相同。整页都没变才算没翻成。"""
+        if not old_links:
             pw_page.wait_for_timeout(3000)
             return
-        safe_selector = link_selector.replace("'", "\\'")
-        safe_old = old_first.replace("'", "\\'")
         try:
             pw_page.wait_for_function(
-                f"""() => {{
-                    const els = document.querySelectorAll('{safe_selector}');
-                    return els.length > 0 && els[0].getAttribute('href') !== '{safe_old}';
-                }}""",
+                """([selector, old]) => {
+                    const els = document.querySelectorAll(selector);
+                    return els.length > 0 && Array.from(els, el => el.getAttribute('href') || '').join('\\n') !== old;
+                }""",
+                arg=[link_selector, old_links],
                 timeout=10000,
             )
         except Exception as exc:
@@ -389,8 +395,7 @@ class JsClickDriver(BasePaginationDriver):
         """续读：用分页控件的“到第 N 页”直接跳到列表第 target 页（从 0 数），不从第 1 页点过去；返回现在在第几页（从 0 数）。
         控件上没有“到第 N 页”的输入框（没找到分页控件）才一页页点过去，那是老办法，多发 target 次请求。"""
         def first_link():
-            links = pw_page.query_selector_all(link_selector)
-            return links[0].get_attribute("href") if links else ""
+            return self._links_of(pw_page, link_selector)
 
         old = first_link()
         transport.wait(self.start_url)
@@ -474,11 +479,10 @@ class JsClickDriver(BasePaginationDriver):
                         logger.info(f"没有下一页（next_btn_selector={next_btn_selector!r}），翻页结束")
                         break
 
-                    first_links = pw_page.query_selector_all(item_link_selector)
-                    old_first = first_links[0].get_attribute("href") if first_links else ""
+                    old_links = self._links_of(pw_page, item_link_selector)
                     self._turn(next_btn)
 
-                    self._wait_new_list(pw_page, item_link_selector, old_first)  # 等列表换成新的一页（和跳页后同一个等法）
+                    self._wait_new_list(pw_page, item_link_selector, old_links)  # 等列表换成新的一页（和跳页后同一个等法）
 
                     page_count += 1
 
