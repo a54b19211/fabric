@@ -276,14 +276,13 @@ def test_registry_v9_renders_structure_readably_and_keeps_every_value():
     text = out["text"]
     assert ("## 主要终点 primary_outcomes\n\n[1] description: OS per RECIST; measure: Overall survival; "
             "timeFrame: up to 5 years") in text
-    # 地点：先写全部国家及地点数，再逐个地点写全部字段；联系人只去掉纯联络信息（Codex 451）：电话、邮件、
-    # 联络人（CONTACT）的姓名。研究者、角色不明的姓名和角色保留
+    # 地点：先写全部国家及地点数，再逐个地点写全部字段；联系人去掉电话、邮件和姓名（v3，T1-01：地点联系人都是
+    # 个人联系人，研究负责人的姓名也去），只留非 CONTACT 的角色；只剩姓名、电话的条目整项不写
     assert ("## 研究地点 locations\n\ncountries: China (3); United States (1)\n"
             "sites[1] city: Beijing; country: China; facility: Site 0; status: RECRUITING\n"
-            "sites[1].contacts[1] name: Dr Lead; role: PRINCIPAL_INVESTIGATOR\n"
-            "sites[1].contacts[2] name: Dr Unknown\n"
+            "sites[1].contacts[1] role: PRINCIPAL_INVESTIGATOR\n"
             "sites[1].geoPoint lat: 39.9; lon: 116.4") in text
-    for gone in ("Ms Contact", "c@example.org", "lead@example.org", "+86-10"):
+    for gone in ("Ms Contact", "c@example.org", "lead@example.org", "+86-10", "Dr Lead", "Dr Unknown"):
         assert gone not in text, gone
     block = seg_text(out, next(s for s in out["segments"]
                                if s["source"]["json_pointer"] == "/resultsSection/adverseEventsModule"))

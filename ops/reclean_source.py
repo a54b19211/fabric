@@ -39,7 +39,10 @@ SELECT version_id FROM (
   SELECT DISTINCT ON (version_id) version_id, created_at FROM derived_clean_text
   WHERE source_id=:source AND processor_version=:pv AND version_id>:last
   ORDER BY version_id, attempt DESC) latest
-WHERE created_at < CAST(:before AS timestamptz) ORDER BY version_id LIMIT :n
+WHERE created_at < CAST(:before AS timestamptz)
+  AND (NOT :only_indexed OR EXISTS (SELECT 1 FROM index_publications i
+                                    WHERE i.version_id = latest.version_id AND i.state <> 'disabled'))
+ORDER BY version_id LIMIT :n
 """
 _OLD_TEXTS = """
 SELECT DISTINCT ON (version_id) version_id, attempt, text, text_sha256, warnings FROM derived_clean_text
@@ -162,8 +165,8 @@ def _write(conn, writes, before):
     return len(done), enqueue_versions(conn, done) if done else 0
 
 
-def run(source_id, before, *, apply, batch, limit, sample, out=print):
-    """一批一批做；返回合计。预演整个在只读事务里。"""
+def run(source_id, before, *, apply, batch, limit, sample, out=print, only_indexed=False):
+    """一批一批做；返回合计。预演整个在只读事务里。only_indexed：只补洗进了送库待办（没撤下的）那些版本。"""
     from store.records import fabric_engine
 
     engine, totals, last, seen, shown = fabric_engine(), dict.fromkeys(TOTALS, 0), "", 0, []
@@ -174,7 +177,8 @@ def run(source_id, before, *, apply, batch, limit, sample, out=print):
             if not apply:
                 conn.execute(text("SET TRANSACTION READ ONLY"))
             ids = list(conn.execute(text(_CANDIDATES), {"source": source_id, "pv": clean_text.PROCESSOR_VERSION,
-                                                        "last": last, "before": before, "n": n}).scalars())
+                                                        "last": last, "before": before, "n": n,
+                                                        "only_indexed": only_indexed}).scalars())
             if not ids:
                 break
             writes, samples, counts = _plan(conn, ids, source_id)
@@ -198,10 +202,13 @@ def main(argv=None):
     parser.add_argument("--batch", type=int, default=200)
     parser.add_argument("--limit", type=int, default=None, help="最多处理几个版本（先小批试跑）")
     parser.add_argument("--sample", type=int, default=5, help="预演抽几条")
+    parser.add_argument("--only-indexed", action="store_true",
+                        help="只补洗进了送库待办的版本（clinicaltrials 这种几十万条、只送一部分的来源用）")
     args = parser.parse_args(argv)
     if args.apply and os.environ.get("FABRIC_DB") not in ("fabric", "fabric_check"):
         sys.exit("--apply 要显式给 FABRIC_DB=fabric（或 fabric_check），不写默认库")
-    result = run(args.source_id, args.before, apply=args.apply, batch=args.batch, limit=args.limit, sample=args.sample)
+    result = run(args.source_id, args.before, apply=args.apply, batch=args.batch, limit=args.limit, sample=args.sample,
+                 only_indexed=args.only_indexed)
     print(json.dumps(result, ensure_ascii=False))
 
 

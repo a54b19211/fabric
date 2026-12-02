@@ -310,7 +310,7 @@ def clean_markdown(text: str, *, source_id: str | None = None, contact_source: s
     contact_source：只按这个来源去联系人（邮箱、电话的值等），不套站点模板——附件（带公告头）用它，附件不是网页。
     """
     if source_id in FIELD_RECORD_SOURCES:
-        return clean_field_record(text or "")
+        return clean_field_record(text or "", source_id=source_id)
     scanner = _MarkdownBlocks()
     contacts = 0
     letter = _LetterContacts()
@@ -475,7 +475,12 @@ _ONLY_LABEL = re.compile(r"\s*(?:\*\*[^*]{1,30}\*\*)?\s*[:：]?\s*|[\s;；,，�
 CONTACT_VALUE_SOURCES = frozenset({
     "cde_ctr", "chictr", "nmpa", "cde", "fda_crl", "fda_drug_safety", "fda_press", "phirda_policy",
     "phirda_healthcare_reform", "phirda_industry", "phirda_rd", "sec_filings", "sec_8k", "hkex_reports", "roche",
-    "rss_press", "biorxiv", "medrxiv", "pubmed"})
+    "rss_press", "biorxiv", "medrxiv", "pubmed", "fda_api_enforcement", "clinicaltrials"})
+# 召回记录（fda_api_enforcement，按字段清洗）里企业的电话、邮箱写在 product_description 等字段的标签文字里，按字段
+# 去值；批号（code_info，“Lot#: 012-12345678”）和 openFDA 的编号（spl_id 是 UUID）长得像电话，这两个字段不去值。
+# 临床登记（clinicaltrials）：简介和各字段正文里的邮箱、电话去值（研究地点联系人另按 CONTACT_RULE 整项去）；
+# 登记号、机构研究编号、其他编号也可能长得像电话，不去值。
+CONTACT_EXEMPT_FIELDS = ("code_info", "openfda", "trial_id", "organization_study_id", "secondary_ids")
 _CONTACT_VALUE = re.compile(
     # 标签后的整串号码：只去命名组 v（_value_span），标签留着；匹配从标签起，比从号码起的写法靠左，先认它
     r"(?:电话|传真|(?<![A-Za-z])(?i:Telephone|Tel|Phone|Fax)(?![A-Za-z]))\.?[ \t]*[：:]?[ \t]*"
@@ -489,11 +494,29 @@ _CONTACT_VALUE = re.compile(
 
 
 def has_contact_value(source_id, body):
-    """名单内来源的正文里还有没有清洗规则要去的邮箱、电话（逐行看，和清洗同一个正则）；名单外的来源一律 False。"""
+    """名单内来源的正文里还有没有清洗规则要去的邮箱、电话（逐行看，和清洗同一个正则）；名单外的来源一律 False。
+    接口记录里不去值的字段（CONTACT_EXEMPT_FIELDS：批号、openFDA 编号）那几节不看。"""
     if source_id not in CONTACT_VALUE_SOURCES or not body:
         return False
     pattern = _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE
-    return any(pattern.search(line) for line in body.splitlines())
+    exempt = False
+    for line in body.splitlines():
+        if line.startswith("## "):  # 接口记录“## 字段名”，临床登记“## 中文名 字段名”：看最后一个词
+            exempt = (line[3:].split() or [""])[-1].startswith(CONTACT_EXEMPT_FIELDS)
+        elif not exempt and pattern.search(line):
+            return True
+    return False
+
+
+def strip_contact_values(text_):
+    """一段字段正文里的邮箱、电话的值去掉（标签照留）→ (正文, 去掉几处)。接口记录和临床登记用：这两种正文按字段
+    （JSON 路径 / 原文整行）定位，不按字符偏移，所以可以就地去值，不用断段。"""
+    out, count = [], 0
+    for line in text_.split("\n"):
+        line, n = _CONTACT_VALUE.subn(_without_value, line)
+        out.append(line)
+        count += n
+    return "\n".join(out), count
 
 
 def _value_span(m):
@@ -548,9 +571,17 @@ def _field_text(value: str) -> str:
     return "\n\n".join(block[1] for block in _who_blocks(value))
 
 
-def clean_field_record(text: str) -> dict:
-    """接口记录的 Markdown → “# 标题”加每个字段一节“## 字段名”。每节的 source 是原文里那一行的区间。"""
-    parts, segments, cursor = [], [], 0
+def _field_contacts(source_id, name, value):
+    """名单内来源（召回记录）的字段值去掉邮箱、电话（CONTACT_EXEMPT_FIELDS 除外）→ (值, 去掉几处)。"""
+    if source_id not in CONTACT_VALUE_SOURCES or name.startswith(CONTACT_EXEMPT_FIELDS):
+        return value, 0
+    return strip_contact_values(value)
+
+
+def clean_field_record(text: str, *, source_id: str | None = None) -> dict:
+    """接口记录的 Markdown → “# 标题”加每个字段一节“## 字段名”。每节的 source 是原文里那一行的区间。
+    名单内来源（CONTACT_VALUE_SOURCES）的字段值去掉邮箱、电话（标签照留；节按整行定位，不受影响）。"""
+    parts, segments, cursor, contacts = [], [], 0, 0
     for line, offset in _lines_with_offsets(text):
         start, end = _content_span(line, offset)
         norm = line.strip()
@@ -558,12 +589,15 @@ def clean_field_record(text: str) -> dict:
             continue
         found = _FIELD_LINE.fullmatch(norm)
         if found:
-            value = _field_value(found.group(2))
-            if not value:
+            value, removed = _field_contacts(source_id, found.group(1), _field_value(found.group(2)))
+            contacts += removed
+            if not value.strip():
                 continue
             block, kind = "## " + found.group(1) + "\n\n" + value, "field"
-        else:
-            block, kind = norm, "heading" if _HEADING.match(norm) else "paragraph"
+        else:  # 标题行：召回记录的标题就是产品描述，厂家地址、电话常写在里面
+            block, removed = _field_contacts(source_id, "", norm)
+            contacts += removed
+            kind = "heading" if _HEADING.match(norm) else "paragraph"
         if parts:
             cursor += 2
         segments.append({"start": cursor, "end": cursor + len(block), "kind": kind,
@@ -571,7 +605,8 @@ def clean_field_record(text: str) -> dict:
         parts.append(block)
         cursor += len(block)
     body = "\n\n".join(parts)
-    return _result(body, segments, detect_language(body), 0, [] if body else ["no_body"])
+    warnings = ([] if body else ["no_body"]) + (["excluded_by_rule:" + CONTACT_RULE] if contacts else [])
+    return _result(body, segments, detect_language(body), 0, warnings)
 
 
 class _MarkdownBlocks:
@@ -676,14 +711,16 @@ SUMMARY_POINTER = "/protocolSection/descriptionModule/briefSummary"
 # 唯一不进默认正文的是研究地点联系人里纯联络用途的信息：电话、分机、邮件，以及角色为 CONTACT
 # （联络人）的条目（姓名与角色标签）。研究者等其他角色、角色不明的保留姓名与角色。原件保留，按 json_pointer 可读；用到排除规则的
 # 产物在 warnings 里记 excluded_by_rule:<规则版本>。
-CONTACT_RULE = "datafabric.site_contact_rule.v2"
+CONTACT_RULE = "datafabric.site_contact_rule.v3"
 CONTACT_CHANNELS = ("phone", "phoneExt", "email")
 
 
 def excluded_contact_field(contact, key):
     """按规则不进正文的联络字段：电话、分机、邮件；角色为 CONTACT 的条目里的姓名和角色标签（整条只剩联络用途）。
-    v2：把 CONTACT 条目的角色标签也明确列入排除（v1 实际也不写，但规则里没写明）。"""
-    return key in CONTACT_CHANNELS or (key in ("name", "role") and contact.get("role") == "CONTACT")
+    v2：把 CONTACT 条目的角色标签也明确列入排除（v1 实际也不写，但规则里没写明）。
+    v3（T1-01，规矩“联系人姓名、邮箱、电话去掉”不分来源）：地点联系人一律是个人联系人，研究负责人等角色的姓名
+    也去掉，只留角色；申办方、机构名不在这里，照留。正文里夹的邮箱、电话另按 strip_contact_values 去值。"""
+    return key in CONTACT_CHANNELS or key == "name" or (key == "role" and contact.get("role") == "CONTACT")
 
 # 固定阅读顺序：先看状态与终止原因，再看设计、时间、人群与终点，最后是申办方与结果；其余字段按键名排序附后。
 REGISTRY_ORDER = [
@@ -872,6 +909,9 @@ def clean_registry(facts: dict, locators: dict, *, summary: str | None = None, t
     if isinstance(title, str) and title.strip():
         add("# " + normalize_whitespace(title), "heading", TITLE_POINTER)
     summary_text = normalize_whitespace(summary) if isinstance(summary, str) else ""
+    summary_text, contacts = strip_contact_values(summary_text)
+    if contacts:
+        warnings.append("excluded_by_rule:" + CONTACT_RULE)
     if summary_text:
         add(summary_text, "paragraph", SUMMARY_POINTER)
         lang_texts.append(summary_text)
@@ -881,6 +921,10 @@ def clean_registry(facts: dict, locators: dict, *, summary: str | None = None, t
     for key in _registry_order(facts):
         value = facts[key]
         rendered, removed = _render_field(key, value)
+        # 地点和结果表不进知识库（地点联系人已整项按规则去，结果表全是数）；编号字段可能长得像电话：这些不套去值正则
+        if key not in REGISTRY_TAIL and key not in CONTACT_EXEMPT_FIELDS:
+            rendered, found = strip_contact_values(rendered)
+            removed += found
         if removed and "excluded_by_rule:" + CONTACT_RULE not in warnings:
             warnings.append("excluded_by_rule:" + CONTACT_RULE)
         if not rendered.strip():

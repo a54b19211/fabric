@@ -145,7 +145,56 @@ def test_has_contact_value_follows_the_cleaning_rule():
     assert not ct.has_contact_value("cde", "")
 
 
-# ---- 送库一侧兜底 -----------------------------------------------------------------------------------------------
+# ---- 结构化清洗：召回记录、临床登记（项目经理定：规矩不分来源） -------------------------------------------------
+
+RECALL = (
+    "# Drug X 10 mg vials, Some Pharmacy, Some City, TX 00000, Tel: 000-000-0001\n\n"
+    "**product_description**: Drug X 10 mg vials, Compounded by Some Pharmacy, 1 Main St, Some City, TX 00000, "
+    "(000) 000-0000, Email: pharmacy@example.invalid\n"
+    "**code_info**: Exp Date: 1/1/26; Lot#: 012-12345678, Exp 2026\n"
+    "**openfda**: {\"spl_id\": [\"12345678-1234-4ed1-a123-1234567890ab\"]}\n"
+    "**recalling_firm**: Some Pharmacy\n"
+)
+
+
+def test_recall_records_lose_firm_phone_and_email_but_keep_lot_numbers():
+    out = ct.clean_markdown(RECALL, source_id="fda_api_enforcement")
+    for gone in ("(000) 000-0000", "pharmacy@example.invalid", "000-000-0001"):  # 标题行里的也去
+        assert gone not in out["text"], gone
+    for kept in ("Some Pharmacy", "TX 00000", "Email:", "Lot#: 012-12345678", "a123-1234567890ab"):
+        assert kept in out["text"], kept
+    assert "excluded_by_rule:" + ct.CONTACT_RULE in out["warnings"]
+    assert not ct.has_contact_value("fda_api_enforcement", out["text"])  # 批号、编号那几节送库兜底也不看
+    assert ct.has_contact_value("fda_api_enforcement", ct.clean_field_record(RECALL)["text"])  # 不去值时会被挡
+    # 名单外的接口记录（说明书）照旧不动
+    assert "(000) 000-0000" in ct.clean_markdown(RECALL, source_id="fda_api_drug_label")["text"]
+
+
+def test_registry_loses_contacts_in_text_and_site_contact_names():
+    facts = {"trial_id": "NCT00000000", "organization_study_id": "123-456-7890",
+             "eligibility": "Inclusion: adults. Questions: Call Center 1-800-000-0000, email trials@example.invalid",
+             "lead_sponsor": "Some Pharma Inc",
+             "locations": [{"facility": "Site A", "country": "Thailand",
+                            "contacts": [{"name": "Dr Lead", "role": "PRINCIPAL_INVESTIGATOR"}]}]}
+    out = ct.clean_registry(facts, {}, summary="Contact: Study Desk; +66 0 000 0000; desk@example.invalid", title="T")
+    text_ = out["text"]
+    for gone in ("1-800-000-0000", "trials@example.invalid", "+66 0 000 0000", "desk@example.invalid", "Dr Lead"):
+        assert gone not in text_, gone
+    for kept in ("NCT00000000", "123-456-7890", "Some Pharma Inc", "Call Center", "Study Desk",
+                 "PRINCIPAL_INVESTIGATOR"):
+        assert kept in text_, kept
+    assert out["warnings"] == ["excluded_by_rule:" + ct.CONTACT_RULE]
+    assert not ct.has_contact_value("clinicaltrials", text_)
+
+
+def test_reclean_can_stay_with_indexed_versions(monkeypatch):
+    monkeypatch.delenv("FABRIC_DB", raising=False)
+    assert ":only_indexed" in reclean_source._CANDIDATES and "index_publications" in reclean_source._CANDIDATES
+    with pytest.raises(SystemExit):
+        reclean_source.main(["clinicaltrials", "--before", "2026-12-03", "--only-indexed", "--apply"])
+
+
+# ---- 送库一侧兜底-----------------------------------------------------------------------------------------------
 
 class Stop(Exception):
     pass
