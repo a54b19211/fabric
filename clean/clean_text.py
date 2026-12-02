@@ -299,7 +299,7 @@ def _content_span(line, offset):
     return offset + lead, offset + len(line.rstrip())
 
 
-def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
+def clean_markdown(text: str, *, source_id: str | None = None, contact_source: str | None = None) -> dict:
     """网页/公告/附件解析出的 Markdown 或纯文本。
 
     按空行分块；标题行单独成段；列表、表格（| 管道表格与 <table>…</table> HTML 表格）整块保留。
@@ -307,15 +307,17 @@ def clean_markdown(text: str, *, source_id: str | None = None) -> dict:
     普通块中间夹了一行模板：删掉这行，并在此处断段——这样每段在原文里仍是连续区间，偏移可逐字回指。
     source_id 是站点（documents 库存按原站）：SITE_TEMPLATES 里有它的，再按站点模板整块删导航和页尾。
     documents 库存里被旧采集器“改写成叙述段落 + 原文附录”的登记页，只保留“原始注册信息”之后的原文部分。
+    contact_source：只按这个来源去联系人（邮箱、电话的值等），不套站点模板——附件（带公告头）用它，附件不是网页。
     """
     if source_id in FIELD_RECORD_SOURCES:
         return clean_field_record(text or "")
     scanner = _MarkdownBlocks()
     contacts = 0
     letter = _LetterContacts()
-    press = _PressContacts() if source_id in PRESS_CONTACT_SOURCES else None
+    who = contact_source or source_id
+    press = _PressContacts() if who in PRESS_CONTACT_SOURCES else None
     for line, offset in _lines_with_offsets(text or ""):
-        pieces = _contact_pieces(source_id, line, offset, letter, press)
+        pieces = _contact_pieces(who, line, offset, letter, press)
         if pieces is None:
             scanner.feed(line, offset)
             continue
@@ -462,14 +464,29 @@ _ONLY_LABEL = re.compile(r"\s*(?:\*\*[^*]{1,30}\*\*)?\s*[:：]?\s*|[\s;；,，�
 # 那样只去值、断段（原件保留）。去掉的位置不放占位字：清洗正文的每一段必须是原文里的连续区间，偏移才能逐字回指。
 # 公司公告、新闻稿、监管信件里是外国电话写法，另加：带 + 国家码的（+41 61 688 11 11、+1 650-225-1000），
 # 和北美 3-3-4 位、香港 (852) 4-4 位的（(650) 225-1000、(650 ) 225-1000、650.225.1000、1-800-438-1985、(852) 2522 1234）。
-# 附件（PDF）正文由 attachment_parse 产出、不经这里，归 PDF 解析质量门那一路。
+# T1-01 12-02 18:46 送库抽检补：+ 和国家码之间带空格的（20-F 封面“Tel: + 45 1234 5678”，只认空格、连字符分隔，
+# 不认小数点，免得把“+ 1.23456”这类数当电话），“电话”后面不带区号的 7–8 位（电话：12345678）。
+# phirda 另两栏（公众号文章稿末“商务合作 姓名 手机号”）、bioRxiv / medRxiv（通讯作者邮箱）也进名单。
+# 带公告头的附件（nmpa、cde 的 Word、Excel 附件，clean_stage.attachment_with_parent）也按所属来源去值（contact_source）；
+# 不经清洗的附件正文（附件解析层原样）由送库一侧兜底：还带邮箱、电话的不进知识库（store.index_publication）。
 CONTACT_VALUE_SOURCES = frozenset({
     "cde_ctr", "chictr", "nmpa", "cde", "fda_crl", "fda_drug_safety", "fda_press", "phirda_policy",
-    "phirda_healthcare_reform", "sec_filings", "sec_8k", "hkex_reports", "roche", "rss_press"})
+    "phirda_healthcare_reform", "phirda_industry", "phirda_rd", "sec_filings", "sec_8k", "hkex_reports", "roche",
+    "rss_press", "biorxiv", "medrxiv"})
 _CONTACT_VALUE = re.compile(
     _CTR_VALUE.pattern
     + r"|(?<![\w+.-])\+\d{1,3}[\s.\-]?\(?\d{1,4}\)?[\s.\-]?\d{2,4}[\s.\-]?\d{2,4}(?:[\s.\-]?\d{2,4})?(?![\d-])"
+    + r"|(?<![\w+.-])\+ \d{1,3}[ \-]\(?\d{1,4}\)?[ \-]?\d{2,4}[ \-]?\d{2,4}(?:[ \-]?\d{2,4})?(?![\d.-])"
+    + r"|(?<=电话[：: ])\d{7,8}(?![\d-])|(?<=电话)\d{7,8}(?![\d-])"
     + r"|(?<![\w.-])(?:1[\s.\-])?(?:\(\s?\d{3}\s?\)\s?|\d{3}[\s.\-])\d{3,4}[\s.\-]\d{4}(?![\d-])")
+
+
+def has_contact_value(source_id, body):
+    """名单内来源的正文里还有没有清洗规则要去的邮箱、电话（逐行看，和清洗同一个正则）；名单外的来源一律 False。"""
+    if source_id not in CONTACT_VALUE_SOURCES or not body:
+        return False
+    pattern = _CTR_VALUE if source_id == "cde_ctr" else _CONTACT_VALUE
+    return any(pattern.search(line) for line in body.splitlines())
 
 
 def _ctr_value_pieces(line, offset, pattern=_CTR_VALUE):

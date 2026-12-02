@@ -23,7 +23,7 @@ from datetime import datetime
 from pydantic import Field
 from sqlalchemy import text
 
-from clean import parse_gate
+from clean import clean_text, parse_gate
 from store import index_pieces, records
 from store.record_models import FabricError, Model, VersionRecord, canonical, sha256
 from store.timestamps import parse_timestamp
@@ -50,6 +50,10 @@ LIST_ROW_SOURCES = frozenset({"hkex", "hkex_reports", "cninfo", "cde_xxgk", "cde
 HOLD_PDF_TEXT = True
 _PDF_VERSIONS = ("SELECT DISTINCT version_id FROM derived_clean_text "
                  "WHERE version_id=ANY(:ids) AND lower(file_ext)='.pdf'")
+# 联系人兜底（T1-01 12-02 18:46 送库抽检）：清洗规则名单内来源（clean_text.CONTACT_VALUE_SOURCES）的正文里还能匹配到
+# 邮箱、电话的（附件解析层原样给出、不经清洗的附件正文；规则补了而还没补洗的旧正文），入队时不入，上传前停成 blocked。
+# 补洗以后正文变了，新正文照常入队。
+CONTACT_HELD = "正文里还有邮箱或电话（清洗规则没作用到），暂不进知识库；补洗或附件改走清洗后再送，原件与产物保留"
 
 
 class IndexTarget(Model):
@@ -353,6 +357,8 @@ def enqueue_versions(conn, version_ids, *, configured=None, sampling=False):
         if not _indexable(record):
             continue
         artifact = artifacts[record.version_id]
+        if clean_text.has_contact_value(record.source_id, artifact["body"]):
+            continue  # 联系人兜底：名单内来源的正文还带邮箱、电话（没经清洗的附件正文、补洗前的旧正文），不入队
         meta = metadata(record, row["proof_available_at"], artifact, found.get(record.version_id, []))
         pieces = index_pieces.plan(artifact["body"], artifact.get("segments") or [])
         for target in wanted:
@@ -585,6 +591,8 @@ def _publish(row, client):
         if pdf_versions(conn, [row["version_id"]]):  # 入队时已挡；这里再挡一次，万一是刹车前入的队
             return _stopped("index_pdf_held", "PDF 来的正文暂不进知识库（等 PDF 解析质量报告和产品认可），原件与清洗产物保留")
         full = _artifact_text(conn, row["version_id"], row["artifact_key"]) or ""
+    if clean_text.has_contact_value((row.get("config") or {}).get("source_id"), full):  # 入队时已挡；兜住入队早的
+        return _stopped("index_contact_held", CONTACT_HELD)
     content = index_pieces.content(full, row["piece"]) if row["piece"] else full
     if not content.strip():
         raise FabricError("index_content_empty", "清洗产物为空，原件仍保留", 422)

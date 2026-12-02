@@ -130,7 +130,8 @@ def _clean_by_basis(source, inp, basis):
         return out
     if basis == "attachment_with_parent":
         out = clean_text.clean_markdown(attachment_with_parent(inp["title"], inp["facts"], inp["text"],
-                                                               promote=inp.get("method") not in WORD_METHODS))
+                                                               promote=inp.get("method") not in WORD_METHODS),
+                                        contact_source=source)  # 附件里的邮箱、电话按所属来源去值（T1-01）
         return {**out, "warnings": [*(out.get("warnings") or []), *_parse_warnings(inp.get("attempts"))]}
     return clean_text.clean_markdown(inp["markdown"], source_id=inp.get("source_id") or source)
 

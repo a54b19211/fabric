@@ -1,0 +1,190 @@
+"""T1-01 12-02 18:46 送库抽检补的联系人规则：“+ 空格 国家码”和“电话”后不带区号的号码、带公告头的附件按所属来源去值、
+补洗覆盖带公告头的附件、送库一侧的兜底（名单内来源的正文还带邮箱电话就不入队、上传前停住）。不连库；号码都是编的。"""
+
+from contextlib import contextmanager
+
+import pytest
+
+from clean import clean_stage
+from clean import clean_text as ct
+from ops import reclean_source
+from store import index_publication as ip
+
+
+def seg_text(out, seg):
+    return out["text"][seg["start"]:seg["end"]]
+
+
+COVER = (
+    "# Annual report\n\n"
+    "Name, Telephone, E-mail and/or Facsimile number of company contact person\n\n"
+    "Chief financial officer\n\n"
+    "Tel: + 45 1234 5678\n\n"
+    "Telephone: + 44 20 0000 0000\n\n"
+    "Net sales grew + 1.23456 percent; margin + 12.5%; shares 1,234,567; period 2024-01-15.\n"
+)
+
+
+@pytest.mark.parametrize("source", ["sec_filings", "sec_8k"])
+def test_plus_with_a_space_before_the_country_code_is_removed(source):
+    out = ct.clean_markdown(COVER, source_id=source)
+    for value in ("+ 45 1234 5678", "+ 44 20 0000 0000", "1234 5678", "20 0000 0000"):
+        assert value not in out["text"], value
+    for kept in ("Chief financial officer", "+ 1.23456 percent", "+ 12.5%", "1,234,567", "2024-01-15"):
+        assert kept in out["text"], kept
+    for seg in out["segments"]:  # 每段仍是原文里的连续区间
+        src = seg["source"]
+        assert ct.normalize_whitespace(COVER[src["start"]:src["end"]]) == seg_text(out, seg)
+
+
+@pytest.mark.parametrize("line", [
+    "Net sales grew + 1.23456 percent.",
+    "Change + 12.5% year on year; + 3 sites.",
+    "电话会议于 2024 年召开，共 12345678 元。",
+    "批准文号 国药准字H12345678，注册证号 20123456。",
+])
+def test_new_shapes_leave_ordinary_numbers(line):
+    assert ct._CONTACT_VALUE.search(line) is None, line
+
+
+def test_local_number_right_after_the_phone_label_is_removed():
+    page = "请与整理组联系。电话：12345678（工作日）；或者联系技术支持电话12345678。\n"
+    out = ct.clean_markdown(page, source_id="phirda_policy")
+    assert "12345678" not in out["text"] and "工作日" in out["text"] and "技术支持" in out["text"]
+
+
+@pytest.mark.parametrize("source,value", [
+    ("medrxiv", "author.one@example.invalid"), ("biorxiv", "author.one@example.invalid"),
+    ("phirda_industry", "138" + "0" * 8), ("phirda_rd", "138" + "0" * 8)])
+def test_newly_listed_sources(source, value):
+    page = "# Title\n\nCorrespondence: Author One, %s\n\nResults were consistent across 12 sites.\n" % value
+    out = ct.clean_markdown(page, source_id=source)
+    assert value not in out["text"] and "Author One" in out["text"] and "12 sites" in out["text"]
+
+
+ATTACHMENT = ("| 序号 | 单位 | 咨询电话 |\n| --- | --- | --- |\n| 1 | 某中心 | 010-00000000 |\n\n"
+              "咨询电话：010-00000000，监督电话：010-00000001，咨询邮箱：jobs@example.invalid。\n\n"
+              "填写人 某某 联系电话 0571-0000000 电子邮箱 someone@example.invalid\n")
+
+
+@pytest.mark.parametrize("source", ["cde", "nmpa"])
+def test_attachments_with_a_parent_header_lose_contact_values(source):
+    facts = {"role": "attachment", "parent_title": "某公告", "parent_publish_date": "2026-01-01"}
+    inp = {"title": "附件1.xlsx", "facts": facts, "text": ATTACHMENT, "method": "office_xlsx", "attempts": []}
+    out = clean_stage._clean_by_basis(source, inp, "attachment_with_parent")
+    for value in ("010-00000000", "010-00000001", "0571-0000000", "jobs@example.invalid", "someone@example.invalid"):
+        assert value not in out["text"], value
+    assert out["text"].startswith("# ") and "某中心" in out["text"] and "监督电话" in out["text"]
+    assert "excluded_by_rule:" + ct.CONTACT_RULE in out["warnings"]
+
+
+def test_contact_source_does_not_bring_in_site_templates():
+    page = "首页 > 通知公告\n\n正文一段，咨询电话：010-00000000。\n"
+    plain = ct.clean_markdown(page)
+    only_contacts = ct.clean_markdown(page, contact_source="nmpa")
+    assert "010-00000000" in plain["text"] and "010-00000000" not in only_contacts["text"]
+    assert only_contacts["text"].split("010")[0] == plain["text"].split("010")[0]
+
+
+def test_has_contact_value_follows_the_cleaning_rule():
+    assert ct.has_contact_value("phirda_policy", ATTACHMENT)  # 不经清洗的附件正文
+    assert not ct.has_contact_value("pubmed", ATTACHMENT)  # 名单外的来源不管
+    assert not ct.has_contact_value("cde", ct.clean_markdown(ATTACHMENT, contact_source="cde")["text"])
+    assert not ct.has_contact_value("sec_filings", ct.clean_markdown(COVER, source_id="sec_filings")["text"])
+    assert not ct.has_contact_value("cde", "")
+
+
+# ---- 送库一侧兜底 -----------------------------------------------------------------------------------------------
+
+class Stop(Exception):
+    pass
+
+
+class Conn:
+    def __init__(self, key):
+        self.key = key
+
+    def execute(self, statement, params=None):
+        if "FROM index_targets WHERE enabled" in str(statement):
+            return [(self.key,)]
+        raise Stop(str(statement)[:40])
+
+
+TARGET = ip.IndexTarget(source_instance="i", source_id="phirda_policy", is_demo=False, knowledge_base_id="kb",
+                        source_scope="cn_policy")
+
+
+def test_enqueue_skips_bodies_that_still_carry_contacts(monkeypatch):
+    class Mappings(list):
+        def mappings(self):
+            return self
+
+    payloads = [{"version_id": "att1"}, {"version_id": "web1"}]
+    records = {"att1": "phirda_policy", "web1": "phirda_policy"}
+
+    class Record:
+        def __init__(self, payload):
+            self.version_id = payload["version_id"]
+            self.source_id = records[self.version_id]
+            self.source_record_id = "r-" + self.version_id
+            self.is_demo = False
+            self.facts = {"role": "attachment"}
+
+    class Versions(Conn):
+        def execute(self, statement, params=None):
+            if "FROM fabric_versions" in str(statement):
+                return Mappings({"payload": p, "proof_available_at": None} for p in payloads)
+            return super().execute(statement, params)
+
+    monkeypatch.setattr(ip, "current_artifacts", lambda conn, ids: {
+        "att1": {"body": ATTACHMENT}, "web1": {"body": "政策正文，没有联系方式。"}})
+    monkeypatch.setattr(ip, "pdf_versions", lambda conn, ids: set())
+    monkeypatch.setattr(ip, "_identifiers", lambda conn, arts: {})
+    monkeypatch.setattr(ip.VersionRecord, "model_validate", staticmethod(Record))
+    monkeypatch.setattr(ip, "_admitted", lambda *a, **k: True)
+    monkeypatch.setattr(ip, "metadata", lambda record, *a: record.version_id)
+    monkeypatch.setattr(ip.index_pieces, "plan", lambda body, segs: [])
+    queued = []
+    monkeypatch.setattr(ip, "_enqueue", lambda conn, target, record, *a: queued.append(record.version_id) or 1)
+    assert ip.enqueue_versions(Versions(TARGET.key()), ["att1", "web1"], configured=[TARGET]) == 1
+    assert queued == ["web1"]
+
+
+def test_a_queued_entry_with_contacts_is_stopped_before_upload(monkeypatch):
+    class Client:
+        def status(self, pid):
+            raise AssertionError("must not contact the bridge")
+
+        def publish(self, body):
+            raise AssertionError("must not upload")
+
+    @contextmanager
+    def begin():
+        yield object()
+
+    class Engine:
+        def begin(self):
+            return begin()
+
+    monkeypatch.setattr(ip.records, "fabric_engine", lambda: Engine())
+    monkeypatch.setattr(ip, "pdf_versions", lambda conn, ids: set())
+    monkeypatch.setattr(ip, "_artifact_text", lambda conn, v, k: ATTACHMENT)
+    row = {"version_id": "att1", "artifact_key": "k", "piece": None, "remote_id": "p", "id": "j",
+           "config": {"source_id": "phirda_policy"}}
+    out = ip._publish(row, Client())
+    assert out["state"] == "blocked" and out["error"]["code"] == "index_contact_held"
+
+
+# ---- 补洗覆盖带公告头的附件 -------------------------------------------------------------------------------------
+
+def test_reclean_input_covers_attachments_with_a_parent_header():
+    facts = {"role": "attachment", "parent_title": "某公告"}
+    final = {"status": "parsed", "text": ATTACHMENT, "parse_method": "office_xlsx", "parse_attempts": []}
+    row = {"source_id": "cde", "facts": facts, "title": "附件1.xlsx"}
+    inp, basis = reclean_source._input(row, final)
+    assert basis == "attachment_with_parent" and inp["text"] == ATTACHMENT and inp["method"] == "office_xlsx"
+    assert reclean_source._input({**row, "source_id": "phirda_policy"}, final) is None  # 不带公告头：不经清洗
+    assert reclean_source._input(row, None) is None and reclean_source._input(row, {**final, "status": "failed"}) is None
+    out = clean_stage._clean_by_basis("cde", inp, basis)
+    assert reclean_source.contact_values("cde", ATTACHMENT) == (1, 1)
+    assert reclean_source.contact_values("cde", out["text"]) == (0, 0)

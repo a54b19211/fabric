@@ -62,7 +62,8 @@ WHERE NOT EXISTS (SELECT 1 FROM derived_clean_text WHERE version_id=:v AND proce
 TOTALS = ("candidates", "rewritten", "unchanged", "skipped_attachment", "skipped_missing", "skipped_empty",
           "contact_before", "contact_after", "email_before", "email_after", "phone_before", "phone_after",
           "id_offsets_changed", "profile_route_changed", "index_enqueued")
-# 登记平台正文里的邮箱、电话（和清洗规则同一个正则）：数“有邮箱的版本”“有电话的版本”，不打印值
+# 登记平台和去值名单内来源（clean_text.CONTACT_VALUE_SOURCES）正文里的邮箱、电话（和清洗规则同一个正则）：
+# 数“有邮箱的版本”“有电话的版本”，不打印值
 VALUE_PATTERNS = {"cde_ctr": clean_text._CTR_VALUE}
 
 
@@ -74,7 +75,8 @@ def contact_lines(source_id, body):
 
 def contact_values(source_id, body):
     """正文里有邮箱的话 (1, _)，有电话的话 (_, 1)：只数有没有，没有登记规则的来源是 (0, 0)。"""
-    pattern = VALUE_PATTERNS.get(source_id)
+    pattern = VALUE_PATTERNS.get(source_id) or (
+        clean_text._CONTACT_VALUE if source_id in clean_text.CONTACT_VALUE_SOURCES else None)
     found = [m.group(0) for m in pattern.finditer(body or "")] if pattern else []
     return int(any("@" in v for v in found)), int(any("@" not in v for v in found))
 
@@ -91,20 +93,35 @@ def _plan(conn, ids, source_id):
     rows = {r["version_id"]: dict(r) for r in conn.execute(text(clean_stage._BY_VERSION_IDS_SQL), {"ids": ids}).mappings()}
     old_profiles = {r["version_id"]: r for r in conn.execute(text(_OLD_PROFILES), {
         "ids": ids, "prof": profile.PROCESSOR_VERSION, "pv": clean_text.PROCESSOR_VERSION}).mappings()}
+    finals = clean_stage._final_attachment_texts(conn, ids)
     writes, samples = [], []
     for version_id in ids:
         row, previous = rows.get(version_id), old[version_id]
         if row is None:
             counts["skipped_missing"] += 1
-        elif (row["facts"] or {}).get("role") == "attachment":
-            counts["skipped_attachment"] += 1  # 附件的正文来自加工层，不在这里重洗
+            continue
+        prepared = _input(row, finals.get(version_id))
+        if prepared is None:
+            counts["skipped_attachment"] += 1  # 不带公告头的附件：正文就是加工层的结果，不经清洗，不在这里重洗
         else:
-            _one(row, previous, old_profiles.get(version_id), counts, writes, samples)
+            _one(row, prepared, previous, old_profiles.get(version_id), counts, writes, samples)
     return writes, samples, counts
 
 
-def _one(row, previous, old_profile, counts, writes, samples):
-    inp, basis = clean_stage._cleaner_input(row)
+def _input(row, final):
+    """(清洗器的输入, 定位基准)；带公告头的附件（nmpa、cde、cde_zdyz，clean_stage.attachment_with_parent）和清洗段
+    同样拿加工层的最终解析结果重洗（T1-01：附件里的邮箱、电话）；别的附件是 None。"""
+    if (row["facts"] or {}).get("role") != "attachment":
+        return clean_stage._cleaner_input(row)
+    if row["source_id"] not in clean_stage.ATTACHMENT_HEADER_SOURCES or not final or final["status"] != "parsed" \
+            or not final["text"]:
+        return None
+    return {"title": row.get("title"), "facts": row["facts"], "text": final["text"],
+            "method": final.get("parse_method"), "attempts": final.get("parse_attempts")}, "attachment_with_parent"
+
+
+def _one(row, prepared, previous, old_profile, counts, writes, samples):
+    inp, basis = prepared
     made = []
     body, _, warnings, _ = clean_stage._version_text(row, basis, inp, {}, {"cleaned": 0, "reused": 0}, made)
     before, after = contact_lines(row["source_id"], previous["text"]), contact_lines(row["source_id"], body)
