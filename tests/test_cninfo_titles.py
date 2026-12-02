@@ -94,11 +94,15 @@ def test_names_file_codes_names_comments_and_duplicates(tmp_path, monkeypatch):
     table.write_text(json.dumps({"version": "t", "cninfo": [{"code": "000513", "name_cn": "丽珠集团", "exchange": "SZSE"}]}),
                      encoding="utf-8")
     monkeypatch.setenv(listed.ENV, str(table))
+    monkeypatch.setattr(cninfo_by_list, "atlas_orgs", lambda: [
+        {"name_cn": "江苏恒瑞医药股份有限公司", "aliases": ["恒瑞医药"], "exchange": "SSE", "code": "600276", "cninfo_org_id": "gssh0600276"}])
     rows = cninfo_by_list.read_names(names)
     assert rows == [("600276", "恒瑞医药"), ("000661", "长春高新"), ("", "长春高新"), ("", "丽珠集团"), ("920047", "北交所的"),
                     ("", "不认识的公司")]
     companies, unresolved = cninfo_by_list.resolve(rows)
     assert [(c["code"], c["exchange"]) for c in companies] == [("600276", "SSE"), ("000661", "SZSE"), ("000513", "SZSE")]
+    assert companies[0]["cninfo_org_id"] == "gssh0600276"  # Atlas 名单里有机构编号就带上，读的时候不用再查股票清单
+    assert cninfo_by_list.resolve([("", "江苏恒瑞医药股份有限公司")])[0][0]["code"] == "600276"  # 全称也认
     assert [u["line"] for u in unresolved] == ["长春高新", "920047 北交所的", "不认识的公司"]  # 名称只认现行清单里的，不猜
 
 

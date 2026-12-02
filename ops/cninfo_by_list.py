@@ -5,7 +5,8 @@
   FABRIC_DB=fabric scripts/fabric.sh run ops/cninfo_by_list.py <名单文件> --batch-size 30 --batch 2   全量名单分批：第 2 批（第 31–60 家）
 
 名单文件：一行一家，写 6 位股票代码（后面可以跟名称，用空白、逗号或制表符隔开），或者只写公司名称；# 开头的行不算。
-  只写名称的，按现行上市药企清单（fetch/listed.py 读的那份）里巨潮一段的名称认；认不出的列在 --plan 里，不猜，读的时候跳过。
+  只写名称的，按 Atlas 上市药企名单（本机只读接口，全称或简称）和采集用的上市药企清单（fetch/listed.py 读的那份）里的整名认；
+  认不出的列在 --plan 里，不猜，读的时候跳过。
   代码 60、68 开头是上交所，00、30 开头是深交所；北交所（8、4、92 开头）巨潮这条读法不支持，列出来不读。
 读法和存法同巨潮回填（fetch/sites/cninfo.py，一家公司一组、标题预筛、PDF 作附件）：一段最多 100 条，上一段的续读位置交给下一段；
   每段的任务键带名单的指纹，换一份名单不会取回别的名单的结果；中断了（或天亮了到 07:00）再跑同一条命令，从记下的位置接着读。
@@ -64,13 +65,34 @@ def read_names(path: Path) -> list[tuple[str, str]]:
     return rows
 
 
+ATLAS_LISTED = "http://127.0.0.1:8100/api/objects/listed-pharma"  # Atlas 上市药企名单的只读接口（本机，同 ops/sync_listed.py）
+
+
+def atlas_orgs() -> list[dict]:
+    """Atlas 上市药企名单里沪深的公司（人写的名单，带全称、简称、代码、巨潮机构编号）；读不到是空。"""
+    import urllib.request
+
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 本机接口，不走代理
+        with opener.open(ATLAS_LISTED, timeout=20) as response:
+            orgs = json.loads(response.read().decode("utf-8")).get("orgs") or []
+    except Exception:  # noqa: BLE001 -- 读不到就只用采集清单认名称
+        return []
+    return [o for o in orgs if o.get("exchange") in ("SSE", "SZSE") and o.get("code")]
+
+
 def known_names() -> dict[str, dict]:
-    """现行上市药企清单里巨潮一段：{名称: 一行}；没有清单是空。"""
+    """名称 → 一行 {code, name_cn, exchange, cninfo_org_id?}：采集用的上市药企清单巨潮一段，加 Atlas 名单的全称和简称。只认整名。"""
     from fetch import listed
 
-    data = listed.load() or {}
     table = {}
-    for row in data.get("cninfo") or []:
+    for org in atlas_orgs():
+        row = {"code": str(org["code"]), "name_cn": (org.get("aliases") or [org.get("name_cn")])[0], "exchange": org["exchange"],
+               **({"cninfo_org_id": org["cninfo_org_id"]} if org.get("cninfo_org_id") else {})}
+        for name in [org.get("name_cn"), *(org.get("aliases") or [])]:
+            if name:
+                table[str(name)] = row
+    for row in (listed.load() or {}).get("cninfo") or []:
         for name in (row.get("name_cn"), row.get("name")):
             if name:
                 table[str(name)] = row
@@ -93,7 +115,8 @@ def resolve(rows: list[tuple[str, str]]) -> tuple[list[dict], list[dict]]:
         if not exchange:
             unresolved.append({"line": f"{code} {name}".strip(), "reason": "不是沪深 A 股代码（北交所等巨潮这条读法不支持）"})
             continue
-        companies.append({"code": code, "name_cn": name, "exchange": exchange})
+        org_id = next((r.get("cninfo_org_id") for r in names.values() if str(r.get("code")) == code and r.get("cninfo_org_id")), None)
+        companies.append({"code": code, "name_cn": name, "exchange": exchange, **({"cninfo_org_id": org_id} if org_id else {})})
     return companies, unresolved
 
 
@@ -151,7 +174,7 @@ def plan_rows(companies: list[dict], counts: dict[str, dict], include_done: bool
 
 def list_file(todo: list[dict]) -> tuple[Path, str]:
     """把要读的公司写成采集器认的清单文件（格式同 fetch/sites/listed_companies.json 的巨潮一段），返回 (路径, 指纹)。"""
-    body = {"cninfo": [{k: c[k] for k in ("code", "name_cn", "exchange")} for c in todo]}
+    body = {"cninfo": [{k: c[k] for k in ("code", "name_cn", "exchange", "cninfo_org_id") if c.get(k)} for c in todo]}
     digest = hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     path = WORK_DIR / f"list-{digest}.json"
