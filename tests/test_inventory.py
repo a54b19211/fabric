@@ -292,3 +292,19 @@ def test_live_gives_the_current_total_of_every_source_in_one_grouped_query(monke
     asked = []
     monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: asked.append(sql) or [{"source_id": "nmpa", "n": 504}, {"source_id": "pubmed", "n": 8126}])
     assert live.source_totals(object()) == {"nmpa": 504, "pubmed": 8126} and len(asked) == 1 and "GROUP BY 1" in asked[0]
+
+
+def test_live_still_says_the_topic_searches_belong_whole_to_their_plans(monkeypatch):
+    """12-02: europe_pmc is counted by topic now, but every record belongs to one of its 6 plans, so the light layer
+    keeps whole=True and the radar shows the column as the current source total (not the nightly rows)."""
+    from fetch import inventory_live as live
+
+    rows = [{"watch_id": "epmc-phase3", "source_id": "europe_pmc", "stored": 3039, "source_seq": 5},
+            {"watch_id": "nmpa-ggtg", "source_id": "nmpa", "stored": 7, "source_seq": 5}]
+    monkeypatch.setattr(records, "fabric_engine", lambda: object())
+    monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: rows if "fabric_inventory_watch" in sql else [])
+    monkeypatch.setattr(live, "run_states", lambda engine, watches: {})
+    monkeypatch.setattr(live, "source_totals", lambda engine: {"europe_pmc": 10670, "nmpa": 13796})
+    monkeypatch.setattr(live, "one_source", lambda engine, source_id, group, seq, deadline: {"added": {}})
+    got = live.compute()["sources"]
+    assert got["europe_pmc"]["whole"] is True and got["europe_pmc"]["total"] == 10670 and got["nmpa"]["whole"] is False

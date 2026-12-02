@@ -29,6 +29,9 @@ BUDGET_SECONDS = 20  # 一轮全部来源的总预算；用完了剩下的来源
 CAP = 20000  # 一个来源一轮最多看多少条新行来拆入口
 RECENT_SECONDS = 600  # 最近一条是 10 分钟以内入库的，那个入口算"正在采"
 NEWEST = 20
+# 几个计划共用、但每条记录都归得到其中一个计划的来源：轻数照样按计划拆，whole 仍报 True（雷达家底页这一栏按来源现行总数显示，
+# 不受夜里快照口径的影响）。europe_pmc 的 6 个专题：入口剥掉时间窗后 12-02 核过 10,670 条全部归得上（fetch/reconcile.py）。
+WHOLE_SOURCES = frozenset({"europe_pmc"})
 
 _lock = threading.Lock()
 _cache: dict = {"at": 0.0, "value": None}
@@ -210,7 +213,7 @@ def compute() -> dict:
     sources = {source_id: one_source(engine, source_id, group, seq_of[source_id], deadline) for source_id, group in plans.items()}
     for source_id, source in sources.items():
         source["total"] = totals.get(source_id)  # 库里这个来源现在的现行条数；whole：整个来源都归它的计划（一个计划，或专题合计）
-        source["whole"] = source_id in whole or len(plans[source_id]) == 1
+        source["whole"] = source_id in whole or source_id in WHOLE_SOURCES or len(plans[source_id]) == 1
     return {"asked_at": _now(), "plan_runs": states, "sources": sources}
 
 
