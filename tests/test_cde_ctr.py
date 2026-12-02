@@ -113,7 +113,7 @@ def test_every_label_and_value_is_in_the_body_in_page_order_and_the_moving_count
     body = cde_ctr.extract_ctr_detail(page_of("detail_two_drugs"))["body_text"]
     assert "目前是第" not in body and "下一个试验" not in body
     order = ["**登记号**: CTR20262382", "## 二、申请人信息", "**联系人姓名**: 测试联系人", "### 4、试验分组", "**试验药**:", "**对照药**:",
-             "**主要终点指标及评价时间**:", "**姓名**: 魏来", "### 2、各参加机构信息"]
+             "**主要终点指标及评价时间**:", "**姓名**: 研究者甲", "### 2、各参加机构信息"]
     positions = [body.index(text) for text in order]
     assert positions == sorted(positions)
     assert "用法用量:按方案规定使用" in body  # 用法用量、用药时程只在正文里
@@ -150,8 +150,8 @@ def test_the_stored_text_keeps_the_contacts_and_the_clean_text_drops_them():
     assert markdown.startswith("# 评价HRS-4729注射液") and all(v in markdown for v in CONTACT_VALUES)
     cleaned = ct.clean_markdown(markdown, source_id="cde_ctr")
     assert not any(value in cleaned["text"] for value in CONTACT_VALUES)
-    assert "**姓名**: 魏来" in cleaned["text"] and "**单位名称**: 北京清华长庚医院" in cleaned["text"]  # 研究者姓名、单位照留
-    assert "北京清华长庚医院 | 魏来 | 中国" in cleaned["text"] and "**申请人名称**: 福建盛迪医药有限公司" in cleaned["text"]
+    assert "**姓名**: 研究者甲" in cleaned["text"] and "**单位名称**: 北京清华长庚医院" in cleaned["text"]  # 研究者姓名、单位照留
+    assert "北京清华长庚医院 | 研究者甲 | 中国" in cleaned["text"] and "**申请人名称**: 福建盛迪医药有限公司" in cleaned["text"]
     assert cleaned["warnings"] == ["excluded_by_rule:" + ct.CONTACT_RULE]
     assert "测试联系人" in ct.clean_markdown(markdown, source_id="nmpa")["text"]  # 只有这个来源用这条规则
 
