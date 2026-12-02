@@ -557,6 +557,9 @@ def _wanted(row):
         ), {"source": target["source_id"], "demo": target["is_demo"], "native": row["source_record_id"]})]
         current = {artifact_key(a): a for a in current_artifacts(conn, versions).values()}
         mine = next((a for k, a in current.items() if same_text(k, row["artifact_key"])), None)
+        if (mine is not None and not _never_sent(row)
+                and clean_text.has_contact_value(target["source_id"], mine["body"])):
+            return "revoked"  # 联系人兜底：已发出、而且没有新正文可替代的（不经清洗的附件正文）带邮箱电话，撤下
         if mine is not None and row["piece_key"] in index_pieces.keys(mine["body"], mine.get("segments") or []):
             return "active"
         # 从没发出过的，或者产物还是当前的、只是分片计划换了而这一片没 ready 过的：直接替代

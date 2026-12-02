@@ -175,7 +175,33 @@ def test_a_queued_entry_with_contacts_is_stopped_before_upload(monkeypatch):
     assert out["state"] == "blocked" and out["error"]["code"] == "index_contact_held"
 
 
-# ---- 补洗覆盖带公告头的附件 -------------------------------------------------------------------------------------
+class Versions:
+    def execute(self, statement, params=None):
+        return [("att1",)]
+
+
+@pytest.mark.parametrize("sent,expected", [(True, "revoked"), (False, "active")])
+def test_a_sent_current_body_with_contacts_is_withdrawn(monkeypatch, sent, expected):
+    @contextmanager
+    def begin():
+        yield Versions()
+
+    class Engine:
+        def begin(self):
+            return begin()
+
+    monkeypatch.setattr(ip.records, "fabric_engine", lambda: Engine())
+    monkeypatch.setattr(ip, "_readable", lambda conn, source: True)
+    monkeypatch.setattr(ip, "current_artifacts", lambda conn, ids: {
+        "att1": {"body": ATTACHMENT, "processor_version": "p", "text_sha256": "s", "segments": []}})
+    monkeypatch.setattr(ip.index_pieces, "keys", lambda body, segs: [None])
+    row = {"config": {"source_id": "phirda_policy", "is_demo": False}, "enabled": True, "source_record_id": "r",
+           "artifact_key": "p:s", "piece_key": None, "state": "ready" if sent else "queued",
+           "first_send_at": "2026-12-02" if sent else None, "knowledge_id": "k" if sent else None, "receipt": None}
+    assert ip._wanted(row) == expected  # 没发出过的照常往下走，到上传前停成 blocked（上一条测试）
+
+
+# ---- 补洗覆盖带公告头的附件-------------------------------------------------------------------------------------
 
 def test_reclean_input_covers_attachments_with_a_parent_header():
     facts = {"role": "attachment", "parent_title": "某公告"}
@@ -184,7 +210,8 @@ def test_reclean_input_covers_attachments_with_a_parent_header():
     inp, basis = reclean_source._input(row, final)
     assert basis == "attachment_with_parent" and inp["text"] == ATTACHMENT and inp["method"] == "office_xlsx"
     assert reclean_source._input({**row, "source_id": "phirda_policy"}, final) is None  # 不带公告头：不经清洗
-    assert reclean_source._input(row, None) is None and reclean_source._input(row, {**final, "status": "failed"}) is None
+    assert reclean_source._input(row, None) is None
+    assert reclean_source._input(row, {**final, "status": "failed"}) is None
     out = clean_stage._clean_by_basis("cde", inp, basis)
     assert reclean_source.contact_values("cde", ATTACHMENT) == (1, 1)
     assert reclean_source.contact_values("cde", out["text"]) == (0, 0)
