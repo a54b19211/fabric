@@ -7,7 +7,7 @@
 - 过门：这一格正文过了。表格没过的，表格那几行换成同样长度的"〔表格未过质量门……〕"（字的偏移不变，定位照常）；
 - 暂缓：这一格没过、没抽检过（份数不够、新通道、新文种）。解析结果不送知识库、不给抽取，原件照常能回看；
 - 失败：解析本身没出正文（failed / unsupported / incomplete）。
-不是 PDF 的附件、不是附件的版本不归这道门管（返回 None）。
+不是 PDF 的附件、不是附件的版本不归这道门管（返回 None）；例外是 PDF_TEXT_SOURCES（FDA 完整回应函：正文是 FDA 从 PDF 识别的）。
 
 这里只读，不写库：状态按版本的来源、父公告类别、解析方法现算。门的结论改了只改 CELLS，重启用到它的服务即生效。
 """
@@ -18,10 +18,14 @@ import re
 
 from sqlalchemy import text
 
-RULES_VERSION = "pdfgate.v2-20261203"
+RULES_VERSION = "pdfgate.v3-20261203"
 
 # 解析通道：attachment_parse 的 parse_method（同 sha256 复用的记作原来的方法）
-CHANNELS = {"pypdf_text": "pypdf_text", "mineru_cloud": "云端 MinerU", "mineru": "本地 MinerU"}
+CHANNELS = {"pypdf_text": "pypdf_text", "mineru_cloud": "云端 MinerU", "mineru": "本地 MinerU",
+            "openfda_text": "openFDA 给的文字（FDA 从 PDF 识别）"}
+# 不是附件、但正文本身是别人从 PDF 识别出来的来源：FDA 完整回应函（openFDA 的 text 字段，原件是 PDF）。
+# 主人 12-03 把它列进 PDF 门六个文种之一，同样过门
+PDF_TEXT_SOURCES = {"fda_crl": ("FDA完整回应函", "openfda_text")}
 
 # 主人 12-03 定的刹车：真实抽检报告（四个硬数）交出、产品认过之前，所有 PDF 文种一律暂缓。
 # 产品认过的格才写进 BODY_PASS（值写依据和认可日期）；表格认过的写进 TABLES_PASS。现在两张都是空的。
@@ -110,8 +114,13 @@ def gates(conn, version_ids) -> dict:
     if not ids:
         return {}
     rows = conn.execute(text(_GATE_SQL), {"ids": ids, "pv": attachment_parse.PROCESSOR_VERSION}).mappings()
-    return {r["version_id"]: decide(doc_kind(r["source_id"], r["title"], r["parent_summary"], r["parent_title"]),
-                                    channel(r["parse_method"]), r["status"]) for r in rows}
+    out = {r["version_id"]: decide(doc_kind(r["source_id"], r["title"], r["parent_summary"], r["parent_title"]),
+                                   channel(r["parse_method"]), r["status"]) for r in rows}
+    for version_id, source_id in conn.execute(text(
+            "SELECT version_id, source_id FROM fabric_versions WHERE version_id=ANY(:ids) AND source_id=ANY(:sources)"),
+            {"ids": ids, "sources": list(PDF_TEXT_SOURCES)}):
+        out[version_id] = decide(*PDF_TEXT_SOURCES[source_id], "parsed")
+    return out
 
 
 def mask_tables(body: str, segments=None) -> str:
@@ -213,6 +222,13 @@ def summary(conn) -> dict:
         if g["status"] != "失败":
             cell["reason"] = g["reason"]
             cell["tables"] = g["tables"]
+    for source_id, (kind, chan) in PDF_TEXT_SOURCES.items():
+        n = conn.execute(text("SELECT count(*) FROM fabric_versions WHERE source_id=:s AND is_demo=false "
+                              "AND replaced_by IS NULL"), {"s": source_id}).scalar_one()
+        g = decide(kind, chan, "parsed")
+        cells[(kind, g["channel"])] = {"doc_kind": kind, "channel": g["channel"], "过门": n if g["status"] == "过门"
+                                       else 0, "暂缓": n if g["status"] == "暂缓" else 0, "失败": 0,
+                                       "tables": g["tables"], "reason": g["reason"]}
     return {"rules": RULES_VERSION, "conclusion": "/data/docs/开发线-2号/PDF门/结论.md",
             "meaning": {"过门": "解析正文送知识库、给抽取；表格没过门的表格遮掉",
                         "暂缓": "解析结果不送知识库、不给抽取；原件照常能回看（/versions/{id}/original，原件文件本身）",

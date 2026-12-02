@@ -78,3 +78,8 @@ def test_screen_holds_and_masks(monkeypatch):
     assert out["h"]["quality"]["level"] == "隔离"
     assert out["p"]["state"] == "processed" and "| a |" not in out["p"]["clean"]["text"]
     assert out["n"]["clean"]["text"] == body and "parse_gate" not in out["n"]
+
+
+def test_fda_crl_is_gated():
+    kind, chan = parse_gate.PDF_TEXT_SOURCES["fda_crl"]
+    assert parse_gate.decide(kind, chan, "parsed")["status"] == "暂缓"
