@@ -292,6 +292,24 @@ def fill_pass(watch: dict, size: int) -> dict:
     return {"page_size": size, "known": int(known), "new": stored_count(plan.request.source_id) - before, "pager_overlaps": int(overlaps)}
 
 
+def clear_fill_request(watch: dict) -> None:
+    """补漏收尾：补漏和日常读取共用同一行计划状态（键不含 page_size、fill）。最后一遍要是失败了，状态里留着补漏的请求
+    （fill、小的每页条数）和 retry，日常调度到点会拿它重试补漏、越试越失败（12-02 目录集：每页 10 条那一遍失败后，
+    日常读取重发的就是它）。这里把补漏留下的请求、错误、重试拿掉，状态回到 idle、下次检查时间清掉，交还日常读取。
+    状态里的请求不是补漏的就不动。"""
+    from sqlalchemy import text
+
+    from fetch import source_refresh
+    from store import records
+
+    key = source_refresh._key(source_refresh.SourceWatch.model_validate(watch))
+    clean = ("(state - 'request' - 'retry' - 'active_run_id' - 'error' - 'fail_streak' - 'segments' - 'read_all' - 'next_check_at') "
+             "|| CAST('{\"state\": \"idle\"}' AS jsonb)")
+    with records.fabric_engine().begin() as conn:
+        conn.execute(text("UPDATE fabric_source_watches SET state = " + clean +
+                          " WHERE watch_key = :k AND (state->'request'->>'fill') = 'true'"), {"k": key})
+
+
 def fill(watch: dict) -> tuple[dict, int]:
     """补漏 ops/recollect.py <watch_id> --fill（M39-R12）。返回（最后一行，退出码）。
     不支持的入口、没读到过底的：{"error": "fill_unsupported"}；已经平了：不发请求，fill 是空的；有着落的比站上总数多（站上撤了条目，
@@ -309,11 +327,14 @@ def fill(watch: dict) -> tuple[dict, int]:
     if (row["stored"] or 0) + (row["skipped"] or 0) + (row["unread"] or 0) > (row["site_total"] or 0):
         return {"watch_id": watch["id"], "fill": [], "balanced": False, "note": "有着落的比站上总数多（站上撤了条目），补漏不管"}, 1
     tried = []
-    for size in fill_sizes(SITE_PROFILES[watch["request"]["source_id"]]):
-        tried.append(fill_pass(watch, size))
-        if balanced(coverage.row_of(watch["id"])):
-            return {"watch_id": watch["id"], "fill": tried, "balanced": True}, 0
-    return {"watch_id": watch["id"], "fill": tried, "balanced": False}, 1
+    try:
+        for size in fill_sizes(SITE_PROFILES[watch["request"]["source_id"]]):
+            tried.append(fill_pass(watch, size))
+            if balanced(coverage.row_of(watch["id"])):
+                return {"watch_id": watch["id"], "fill": tried, "balanced": True}, 0
+        return {"watch_id": watch["id"], "fill": tried, "balanced": False}, 1
+    finally:
+        clear_fill_request(watch)
 
 
 def cycle_unread(source_id: str, query: str, since) -> list[tuple[str, str]]:

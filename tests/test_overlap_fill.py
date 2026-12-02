@@ -30,6 +30,8 @@ def stubs(monkeypatch):
 
     seen["answers"] = {}
     monkeypatch.setattr(recollect, "fill_pass", one_pass)
+    seen["cleared"] = []
+    monkeypatch.setattr(recollect, "clear_fill_request", lambda watch: seen["cleared"].append(watch["id"]))
     return seen
 
 
@@ -97,3 +99,10 @@ def test_overlap_fill_the_request_carries_the_page_size_and_neither_goes_into_th
     filled = source_refresh.SourceWatch.model_validate({**POLICY_WATCH, "request": {**POLICY_WATCH["request"], "page_size": 40, "fill": True}})
     assert source_refresh._key(plain) == source_refresh._key(filled)  # 补漏不换计划状态
     assert filled.request.page_size == 40 and filled.request.fill is True and plain.request.fill is False
+
+
+def test_after_the_passes_the_fill_request_is_handed_back_to_the_daily_read(stubs):
+    """12-02 目录集：最后一遍失败，状态里留着补漏的请求，日常调度拿它重试。补完（平没平、失败没失败）都要交还。"""
+    stubs["rows"] += [row(100), row(100), row(100), row(100), row(100), row(100), row(100), row(100), row(100), row(100)]
+    recollect.fill(POLICY_WATCH)
+    assert stubs["cleared"] == ["cde-policy"]
