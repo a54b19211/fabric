@@ -4,6 +4,7 @@ tests/fixtures/site_pages/ 里的 HTML 是 2026-11-11 从真实页面存下来�
 站点改版后这些测试不会自己发现（样本是旧的），所以改选择器时要先看真实页面、再换样本。
 """
 
+import os
 from pathlib import Path
 
 import pytest
@@ -339,7 +340,12 @@ def test_nccn_detail_attaches_only_the_pdfs_that_can_be_downloaded_and_leaves_ou
     “版本”：不当附件，链接仍留在 sections 里。公开的患者版 PDF 当附件。fixture 是 2026-11-12 存下来的 ALL 指南页的主要部分。"""
     from fetch.extractors.nccn.nccn import extract_nccn_detail
 
-    parsed = extract_nccn_detail(page("nccn_detail.html"))
+    # The saved NCCN page is the site's copyrighted content, so it is not in the repository: it lives on the server
+    # (directory FABRIC_PRIVATE_FIXTURES, default /data/private/fixtures) and the test is skipped where it is absent.
+    saved = Path(os.environ.get("FABRIC_PRIVATE_FIXTURES", "/data/private/fixtures")) / "nccn_detail.html"
+    if not saved.is_file():
+        pytest.skip("nccn_detail.html (not in the repository) is not on this machine")
+    parsed = extract_nccn_detail(Selector(saved.read_text(encoding="utf-8")))
     assert parsed["title"] == "Acute Lymphoblastic Leukemia" and parsed["version"] == "3.2026"
     assert [(s["section_name"], len(s["pdfs"])) for s in parsed["sections"]] == [
         ("Guidelines", 1), ("Evidence Blocks", 1), ("Frameworks", 3), ("Guidelines for Patients", 2), ("International", 1)]
