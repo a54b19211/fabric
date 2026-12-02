@@ -544,6 +544,15 @@ def _never_sent(row):
     return row["first_send_at"] is None and not row["knowledge_id"] and not row["receipt"]
 
 
+def _carries_contacts(conn, row, mine):
+    """联系人兜底：发出过的这份正文（名单内来源）还带邮箱、电话。补洗前送进去的旧正文、不经清洗的附件正文都算。
+    mine 是这份正文仍是当前产物时的产物（省一次读正文）；不是当前的再按条目读回发出去的那份。"""
+    if _never_sent(row):
+        return False  # 没发出过的到上传前再挡（_publish），停成 blocked、记明原因
+    body = mine["body"] if mine is not None else _artifact_text(conn, row["version_id"], row["artifact_key"])
+    return clean_text.has_contact_value(row["config"]["source_id"], body or "")
+
+
 def _wanted(row):
     """这条待办现在该不该在 WeKnora 里：active 该在；revoked 来源撤权或目标停用；superseded 这份正文（或这一片）
     已被替代；retiring 将被替代，但替代它的正文还没整份 ready（先上后下，不撤掉最后的入口）。"""
@@ -557,9 +566,8 @@ def _wanted(row):
         ), {"source": target["source_id"], "demo": target["is_demo"], "native": row["source_record_id"]})]
         current = {artifact_key(a): a for a in current_artifacts(conn, versions).values()}
         mine = next((a for k, a in current.items() if same_text(k, row["artifact_key"])), None)
-        if (mine is not None and not _never_sent(row)
-                and clean_text.has_contact_value(target["source_id"], mine["body"])):
-            return "revoked"  # 联系人兜底：已发出、而且没有新正文可替代的（不经清洗的附件正文）带邮箱电话，撤下
+        if _carries_contacts(conn, row, mine):
+            return "revoked"  # 联系人兜底：撤下，不等替代它的新正文 ready（这里不讲先上后下）
         if mine is not None and row["piece_key"] in index_pieces.keys(mine["body"], mine.get("segments") or []):
             return "active"
         # 从没发出过的，或者产物还是当前的、只是分片计划换了而这一片没 ready 过的：直接替代

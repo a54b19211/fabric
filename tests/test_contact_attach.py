@@ -201,6 +201,30 @@ def test_a_sent_current_body_with_contacts_is_withdrawn(monkeypatch, sent, expec
     assert ip._wanted(row) == expected  # 没发出过的照常往下走，到上传前停成 blocked（上一条测试）
 
 
+def test_an_old_sent_body_with_contacts_is_withdrawn_without_waiting_for_its_replacement(monkeypatch):
+    @contextmanager
+    def begin():
+        yield Versions()
+
+    class Engine:
+        def begin(self):
+            return begin()
+
+    monkeypatch.setattr(ip.records, "fabric_engine", lambda: Engine())
+    monkeypatch.setattr(ip, "_readable", lambda conn, source: True)
+    # 补洗后当前产物是新正文（没有联系人，还没 ready）；条目发出去的是旧正文
+    monkeypatch.setattr(ip, "current_artifacts", lambda conn, ids: {
+        "att1": {"body": "新正文", "processor_version": "p", "text_sha256": "new", "segments": []}})
+    monkeypatch.setattr(ip, "artifact_ready", lambda *a: False)
+    row = {"config": {"source_id": "sec_filings", "is_demo": False}, "enabled": True, "source_record_id": "r",
+           "version_id": "att1", "artifact_key": "p:old", "piece_key": None, "state": "ready",
+           "first_send_at": "2026-12-02", "knowledge_id": "k", "receipt": None, "target_id": "t"}
+    monkeypatch.setattr(ip, "_artifact_text", lambda conn, v, k: "Tel: + 45 1234 5678" if k == "p:old" else "")
+    assert ip._wanted(row) == "revoked"
+    monkeypatch.setattr(ip, "_artifact_text", lambda conn, v, k: "no contacts here")
+    assert ip._wanted(row) == "retiring"  # 不带联系人的旧正文照旧先上后下
+
+
 # ---- 补洗覆盖带公告头的附件-------------------------------------------------------------------------------------
 
 def test_reclean_input_covers_attachments_with_a_parent_header():
