@@ -160,3 +160,14 @@ def test_ema_throttle_page_is_a_failed_read_not_an_empty_one(monkeypatch):
     with pytest.raises(FabricError, match="限流页"):
         list(profile["api_fetcher"](profile["api"]))
     assert not bulk_file._CACHE  # 坏页不缓存
+
+
+def test_ema_file_shorter_than_its_own_total_is_a_failed_read(monkeypatch):
+    """12-02：拿到的文件只有 296 条、meta 写 2,765，不能当读到底。"""
+    short = {"meta": {"total_records": 2765, "timestamp": "2026-12-01T18:01:54Z"}, "data": EMA["data"][:2]}
+    monkeypatch.setattr(transport, "get", lambda *a, **k: _response(json.dumps(short).encode()))
+    bulk_file._CACHE.clear()
+    profile = SITE_PROFILES["ema_medicines"]
+    with pytest.raises(FabricError, match="不完整"):
+        list(profile["api_fetcher"](profile["api"]))
+    assert not bulk_file._CACHE  # 不完整的文件不缓存，下一次重取

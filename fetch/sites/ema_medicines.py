@@ -2,7 +2,8 @@
 一个 EMA 产品号一条，约 40 个字段原样存。页面和雷达只用人用的（category=Human），这里都存。
 入口页 https://www.ema.europa.eu/en/about-us/about-website/download-website-data-json-data-format 。新闻见 ema.py。"""
 from fetch.api_fields import record
-from fetch.extractors.bulk_file import read_json_file
+from fetch.extractors.bulk_file import _CACHE, read_json_file
+from store.record_models import FabricError
 
 SITE_KEY = "ema_medicines"
 URL = "https://www.ema.europa.eu/en/documents/report/medicines-output-medicines_json-report_en.json"
@@ -23,8 +24,19 @@ def _lines(title, item):
     return "\n".join([f"# {title}", ""] + [f"**{k}**: {v}" for k, v in item.items() if v not in ("", None)])
 
 
+def _complete(url, meta, data):
+    """文件自己报的条数（meta.total_records）比 data 里的多：拿到的是一份不完整的文件。12-02 01:23–01:34（UTC）三段各取到
+    698,830 字节、只有 296 条（全是 2024-12 以后首次发布的），meta 却写 2,765，当时照单读完、记成读到底，库里只存了 10.7%。
+    现在报读取失败（不算读到底，下一次重读），也不留这份缓存。"""
+    total = meta.get("total_records")
+    if isinstance(total, int) and len(data) < total:
+        _CACHE.pop(url, None)
+        raise FabricError("source_read_failed", f"{LABEL} 文件不完整：data 只有 {len(data)} 条，文件自己报 {total} 条")
+
+
 def iter_ema_medicines(api):
     meta, data = read_json_file(api["url"], LABEL)
+    _complete(api["url"], meta, data)
     for item in sorted(data, key=lambda item: item.get("ema_product_number") or ""):  # 文件里的顺序随时在变，按产品号排稳，分段读才接得上
         key = item.get("ema_product_number")
         if not key:
