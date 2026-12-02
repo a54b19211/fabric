@@ -478,7 +478,7 @@ CONTACT_PAGE = (
     "Acme (NASDAQ: ACME) reported revenue of $1,234.5 million for 2024-05-01; trial NCT04961996 enrolled 300.\n\n"
     "Media contact: Jane Doe, jane.doe@example.com, +41 61 688 11 11\n\n"
     "Investors: (650) 225-1000 or 650-225-1000 or 1-800-438-1985; fax 650.225.1001\n\n"
-    "HK office Tel: (852) 2522 1234; US Phone: (650 ) 225-1002\n\n"
+    "HK office Tel: (852) 2522 1234; US Phone: (650 ) 225-1002, ( 650 ) 225-1003\n\n"
     "| Name | Phone |\n| --- | --- |\n| IR | +1 212-733-2323 |\n"
 )
 
@@ -487,7 +487,7 @@ CONTACT_PAGE = (
 def test_contact_values_removed_for_listed_sources(source):
     out = ct.clean_markdown(CONTACT_PAGE, source_id=source)
     for value in ("jane.doe@example.com", "+41 61 688 11 11", "(650) 225-1000", "650-225-1000",
-                  "1-800-438-1985", "650.225.1001", "+1 212-733-2323", "(852) 2522 1234", "(650 ) 225-1002"):
+                  "1-800-438-1985", "650.225.1001", "+1 212-733-2323", "(852) 2522 1234", "(650 ) 225-1002", "( 650 ) 225-1003"):
         assert value not in out["text"], value
     # 数字类的正文不受影响：金额、日期、登记号、股票代码；人名和单位名照留
     for kept in ("$1,234.5 million", "2024-05-01", "NCT04961996", "NASDAQ: ACME", "Jane Doe", "| IR |"):

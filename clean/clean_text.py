@@ -422,7 +422,7 @@ CONTACT_VALUE_SOURCES = frozenset({
 _CONTACT_VALUE = re.compile(
     _CTR_VALUE.pattern
     + r"|(?<![\w+.-])\+\d{1,3}[\s.\-]?\(?\d{1,4}\)?[\s.\-]?\d{2,4}[\s.\-]?\d{2,4}(?:[\s.\-]?\d{2,4})?(?![\d-])"
-    + r"|(?<![\w.-])(?:1[\s.\-])?(?:\(\d{3}\s?\)\s?|\d{3}[\s.\-])\d{3,4}[\s.\-]\d{4}(?![\d-])")
+    + r"|(?<![\w.-])(?:1[\s.\-])?(?:\(\s?\d{3}\s?\)\s?|\d{3}[\s.\-])\d{3,4}[\s.\-]\d{4}(?![\d-])")
 
 
 def _ctr_value_pieces(line, offset, pattern=_CTR_VALUE):
