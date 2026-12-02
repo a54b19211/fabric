@@ -70,9 +70,17 @@ def run(prefix):
             for d in "0123456789":
                 run(prefix + d)
         if st in ("complete", "empty", "split", "incomplete_leaf"):
-            return
+            return  # a who_error is tried again on the next run
     out = OUT / f"{prefix}.xml"
     kind, ids, detail = export(prefix, out)
+    for wait in (600, 1800):  # WHO's error page is about WHO, not the slice size: wait and ask again, never split on it
+        if kind != "error":
+            break
+        time.sleep(wait)
+        kind, ids, detail = export(prefix, out)
+    if kind == "error":
+        log({"prefix": prefix, "state": "who_error", "detail": detail})
+        return
     if kind == "empty":
         log({"prefix": prefix, "state": "empty"})
         return
@@ -82,6 +90,9 @@ def run(prefix):
         check = OUT / f"{prefix}.check.xml"
         kind2, ids2, _ = export(prefix, check)
         check.unlink(missing_ok=True)
+        if kind2 == "error":  # the check itself hit WHO's error page: try this slice again on the next run
+            log({"prefix": prefix, "state": "who_error", "detail": "second export got WHO error page", "trials": n})
+            return
         if kind2 == "file" and ids2 == ids:
             log({"prefix": prefix, "state": "complete", "trials": n, "check": "two_exports_same_ids"})
             return
