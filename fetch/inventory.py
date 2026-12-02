@@ -83,7 +83,7 @@ def record_keys(payload: dict) -> list[str]:
 
 
 def _entry_sql() -> str:
-    return "COALESCE(payload->>'entry', payload->>'source_url')"
+    return reconcile.entry_sql()
 
 
 def spans(engine, source_id: str, fields: list[str], newest_year: int) -> dict[str, tuple[str, str]]:

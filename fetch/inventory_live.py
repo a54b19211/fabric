@@ -167,6 +167,21 @@ def stale_source(source_id: str, out: dict) -> dict:
     return out
 
 
+TOTALS_TIMEOUT = "5s"
+
+
+def source_totals(engine) -> dict[str, int]:
+    """{来源: 库里这个来源现在的现行记录数（不含附件、不含演示）}：一条分组查询，只走索引，不到半秒。页面用它做两件事：只有一个计划的来源
+    （和专题合计的来源）的条数直接取它，免得"快照以后新出现"的数漏掉采集时还没提交的几批；有多个计划的来源用它减去各栏目条数得出
+    "未归栏"（挂不到任何入口的原件）。读不到沿用上一次的（见 _last），从没读到过是空。"""
+    key = ("*", "totals")
+    try:
+        rows = inventory._run(engine, f"SELECT source_id, count(*) AS n FROM fabric_versions WHERE {reconcile._CURRENT} GROUP BY 1", {}, TOTALS_TIMEOUT)
+    except DBAPIError:
+        return _stale(key)[0] or {}
+    return _remember(key, {row["source_id"]: int(row["n"]) for row in rows}, _now())[0]
+
+
 def run_states(engine, watches) -> dict[str, dict] | None:
     """{计划: {"active_run": 有没有活动的运行（状态里有 active_run_id）, "in_schedule": 在不在调度名单里}}。
     名单读本进程的 DATAFABRIC_WATCHES（调度的环境变量）；本进程没有这个变量就取不到，in_schedule 是 None，页面只按有没有活动的运行分。
@@ -190,8 +205,12 @@ def compute() -> dict:
     seq_of = {row["source_id"]: row["source_seq"] for row in base if row["source_seq"] is not None}
     plans = source_plans([w for w in source_refresh.catalog_watches() if w.request.source_id in seq_of])
     states = run_states(engine, source_refresh.catalog_watches())
-    return {"asked_at": _now(), "plan_runs": states, "sources": {source_id: one_source(engine, source_id, group, seq_of[source_id], deadline)
-                                            for source_id, group in plans.items()}}
+    totals, whole = source_totals(engine), reconcile.source_level_sources()
+    sources = {source_id: one_source(engine, source_id, group, seq_of[source_id], deadline) for source_id, group in plans.items()}
+    for source_id, source in sources.items():
+        source["total"] = totals.get(source_id)  # 库里这个来源现在的现行条数；whole：整个来源都归它的计划（一个计划，或专题合计）
+        source["whole"] = source_id in whole or len(plans[source_id]) == 1
+    return {"asked_at": _now(), "plan_runs": states, "sources": sources}
 
 
 def live(force: bool = False) -> dict:

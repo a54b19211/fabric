@@ -30,6 +30,22 @@ SHARED_TOPIC_SOURCES = frozenset({"europe_pmc"})
 SOURCE_TOTAL_NOTE = "source_total_overlapping"
 
 
+# 12-02 归栏规则（不改库里的数据）：入口键是记录自己网址的两条国家药监局文件，按网址结尾归到它们该在的入口。
+ENTRY_ALIASES = (
+    ("%/20231016102642185.html", "https://www.nmpa.gov.cn/yaopin/ypzhcjd/index.html"),  # 药你知道（第169期）→ nmpa-zhcjd
+    ("%/20231025143201178.html", "https://www.nmpa.gov.cn/yaopin/ypzhcjd/index.html"),  # 药你知道（第170期）→ nmpa-zhcjd
+)
+
+
+def entry_sql(alias: str = "") -> str:
+    """一条版本属于哪个入口的 SQL 式子：payload.entry，没有就用 payload.source_url，再按 ENTRY_ALIASES 归栏。
+    全部"按入口"的数条数、取样例、小窗取行、轻数都用它，几处口径一致。"""
+    p = f"{alias}payload"
+    raw = f"COALESCE({p}->>'entry', {p}->>'source_url')"
+    whens = " ".join(f"WHEN {p}->>'source_url' LIKE '{like}' AND {p}->>'entry' IS NULL THEN '{entry}'" for like, entry in ENTRY_ALIASES)
+    return f"CASE {whens} ELSE {raw} END"
+
+
 def source_level_sources() -> set[str]:
     """库里条数、日期、样例按整个来源算的来源：只有一个计划的，加上专题合计的（SHARED_TOPIC_SOURCES）。"""
     return sole_sources() | set(SHARED_TOPIC_SOURCES)
@@ -68,8 +84,8 @@ def stored_counts(conn, watches: list[tuple[str, str, str]]) -> dict[str, int]:
         {"s": sorted({source for _, source, _ in watches if source in sole})}).all())
     many = [(source, entry) for _, source, entry in watches if source not in sole]
     by_entry = {(source, entry): count for source, entry, count in conn.execute(text(
-        "SELECT source_id, COALESCE(payload->>'entry', payload->>'source_url') AS entry, count(*) FROM fabric_versions "
-        f"WHERE {_CURRENT} AND source_id = ANY(:s) AND COALESCE(payload->>'entry', payload->>'source_url') = ANY(:e) "
+        f"SELECT source_id, {entry_sql()} AS entry, count(*) FROM fabric_versions "
+        f"WHERE {_CURRENT} AND source_id = ANY(:s) AND {entry_sql()} = ANY(:e) "
         "GROUP BY 1, 2"), {"s": sorted({source for source, _ in many}), "e": sorted({entry for _, entry in many})})}
     return {watch_id: by_source.get(source, 0) if source in sole else by_entry.get((source, entry), 0)
             for watch_id, source, entry in watches}

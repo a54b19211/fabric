@@ -157,7 +157,7 @@ def live_world(monkeypatch):
 
     def run(engine, sql, params, timeout=None):
         asked["n"] += 1
-        assert timeout == "2s", "每条轻查询 2 秒超时"
+        assert timeout in ("2s", live.TOTALS_TIMEOUT), "每条轻查询 2 秒超时（多计划来源的总数两分钟一次，20 秒）"
         if asked["mode"] == "timeout" and "fabric_inventory_watch" not in sql:
             raise OperationalError("select", {}, Exception("canceling statement due to statement timeout"))
         if "fabric_inventory_watch" in sql:
@@ -167,6 +167,8 @@ def live_world(monkeypatch):
                      "entry": "https://www.cde.org.cn/main/xxgk/listpage/4b5255eb0a84820cef4ca3e8b6bbe20c"}]
         if "count(*) AS n FROM fabric_versions v" in sql:
             return [{"n": 3}]
+        if "SELECT source_id, count(*) AS n" in sql:
+            return [{"source_id": "clinicaltrials", "n": 110}, {"source_id": "cde_xxgk", "n": 14}]
         if "GROUP BY 1" in sql:
             return [{"entry": "https://www.cde.org.cn/main/xxgk/listpage/4b5255eb0a84820cef4ca3e8b6bbe20c", "n": 4}]
         if "SELECT version_id FROM fabric_versions" in sql:
@@ -186,6 +188,7 @@ def test_live_counts_are_the_snapshot_plus_what_came_after(live_world):
     ct, cde = got["sources"]["clinicaltrials"], got["sources"]["cde_xxgk"]
     assert ct["added"] == {"ct-drug-trials": 3}  # 序号从 100 到 130：新出现 3 条
     assert cde["added"]["cde-xxgk-2"] == 4 and cde["added"]["cde-xxgk-1"] == 0 and sum(cde["added"].values()) == 4  # 几个计划共用一个来源：按入口拆
+    assert ct["total"] == 110 and ct["whole"] is True and cde["total"] == 14 and cde["whole"] is False  # 12-02: the current total of the source
     assert ct["samples"][0]["title"] == "标题" and ct["newest_at"] and ct["collecting_plan"] == "ct-drug-trials"
     assert cde["collecting_plan"] == "cde-xxgk-2"  # 最新一条的入口就是正在采的那个
 
@@ -272,3 +275,21 @@ def test_live_says_per_plan_whether_a_run_is_active_and_whether_it_is_in_the_sch
     assert got[watches[1].id]["active_run"] is False  # 状态里没有活动的运行
     monkeypatch.setenv("DATAFABRIC_WATCHES", "[]")
     assert live.run_states(object(), watches)[watches[0].id]["in_schedule"] is False
+
+
+def test_two_nmpa_files_with_their_own_url_as_entry_are_filed_under_the_policy_explanations_entry():
+    """12-02: the entry key of two 药你知道 files is their own address; the rule files them under nmpa-zhcjd (no data changed)."""
+    from fetch import reconcile
+
+    sql = reconcile.entry_sql()
+    assert "20231016102642185.html" in sql and "20231025143201178.html" in sql
+    assert all(entry == "https://www.nmpa.gov.cn/yaopin/ypzhcjd/index.html" for _, entry in reconcile.ENTRY_ALIASES)
+    assert any(w.id == "nmpa-zhcjd" and w.request.query == reconcile.ENTRY_ALIASES[0][1] for w in source_refresh.catalog_watches())
+
+
+def test_live_gives_the_current_total_of_every_source_in_one_grouped_query(monkeypatch):
+    from fetch import inventory_live as live
+
+    asked = []
+    monkeypatch.setattr(inventory, "_run", lambda engine, sql, params, timeout=None: asked.append(sql) or [{"source_id": "nmpa", "n": 504}, {"source_id": "pubmed", "n": 8126}])
+    assert live.source_totals(object()) == {"nmpa": 504, "pubmed": 8126} and len(asked) == 1 and "GROUP BY 1" in asked[0]
