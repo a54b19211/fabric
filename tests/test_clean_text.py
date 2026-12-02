@@ -327,7 +327,7 @@ def test_chictr_contact_lines_are_left_out():
     assert "Applicant's institution：Hospital" in out["text"] and "研究负责人：王" in out["text"]
     assert out["warnings"] == ["excluded_by_rule:" + ct.CONTACT_RULE]
     # 不在联系方式名单里的来源不动（nmpa 自 T1-01 起也去邮箱、电话的值，见 CONTACT_VALUE_SOURCES）
-    assert "+86" in ct.clean_markdown(md, source_id="pubmed")["text"]
+    assert "+86" in ct.clean_markdown(md, source_id="arxiv")["text"]
 
 
 # ---------------------------------------------------------------- literature
@@ -503,7 +503,7 @@ def test_contact_values_removed_for_listed_sources(source):
 
 
 def test_contact_values_kept_for_unlisted_sources():
-    out = ct.clean_markdown(CONTACT_PAGE, source_id="pubmed")
+    out = ct.clean_markdown(CONTACT_PAGE, source_id="arxiv")
     assert "jane.doe@example.com" in out["text"] and "+41 61 688 11 11" in out["text"]
 
 
@@ -556,7 +556,7 @@ def test_press_contact_block_chinese_and_inline():
 
 
 def test_press_contact_block_only_for_press_sources():
-    assert "Christine Chiou" in ct.clean_markdown(PRESS, source_id="pubmed")["text"]
+    assert "Christine Chiou" in ct.clean_markdown(PRESS, source_id="arxiv")["text"]
 
 
 def test_a_long_paragraph_after_the_heading_ends_the_block():

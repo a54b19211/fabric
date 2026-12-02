@@ -69,7 +69,33 @@ def test_more_shapes_from_the_queue(source, line, value):
     assert "－123" not in out["text"] and "-123" not in out["text"]  # 分机号跟着去
 
 
+@pytest.mark.parametrize("source,line,value,kept", [
+    ("cde", "联系人某某，联系电话00000000---123。我中心", "00000000", "联系电话"),
+    ("cde", "第一分会场：电话：00000000- 123；邮箱：", "00000000", "第一分会场"),
+    ("cde", "请通过邮件或电话（00000000、0000）方式联系", "00000000", "方式联系"),
+    ("cde", "每日下午以后），电话：00000000-协培组。", "00000000", "协培组"),
+    ("cde", "联 系 人： 某某 Tel：010--00000000", "00000000", "Tel："),
+    ("cde", "联系人：某某/电话： 0000-0000/邮箱：", "0000-0000", "邮箱"),
+    ("cde", "或拨打客服电话：400-0000-000寻求帮助。", "0000-000", "寻求帮助"),
+    ("cde", "邮编号：100000 电话：+86 (10) 000 0000- http", "000 0000", "邮编号"),
+    ("sec_filings", "Basel, Switzerland Tel.: + 41 - 61 - 000-0000 Fax: + 41 - 61 - 000-0001", "000-000", "Tel.:"),
+    ("sec_filings", "(Registrant's telephone number, including area code): +44 20 0000 0000", "0000 0000", "area code"),
+    ("pubmed", "Correspondence: author.one@example.invalid; Tel: +1 000 000 0000", "author.one@", "Correspondence"),
+])
+def test_labelled_numbers_go_and_the_label_stays(source, line, value, kept):
+    out = ct.clean_markdown("# T\n\n" + line + "\n", source_id=source)
+    assert value not in out["text"], (line, out["text"])
+    assert kept in out["text"], (line, out["text"])
+
+
+def test_table_rows_keep_the_label_and_lose_the_number():
+    out = ct.clean_markdown("| 单位 | 联系方式 |\n| --- | --- |\n| 某中心 | 电话：010-00000000 |\n", source_id="nmpa")
+    assert "| 某中心 | 电话： |" in out["text"]
+
+
 @pytest.mark.parametrize("line", [
+    "Tel Aviv University and the Hotel 2024 study enrolled 1,234,567 people.",
+    "Phone 3 cohort; telephone interviews in 2019-2020.",
     "电话会议于 2024 年召开。",
     "（2024）年度报告，第 12345678 号。",
     "| 001 | 肌苷片 | 某药业有限公司 | 12000000000-01 |",  # 生产批号：11 位数后接“-01”，不是手机
@@ -113,7 +139,7 @@ def test_contact_source_does_not_bring_in_site_templates():
 
 def test_has_contact_value_follows_the_cleaning_rule():
     assert ct.has_contact_value("phirda_policy", ATTACHMENT)  # 不经清洗的附件正文
-    assert not ct.has_contact_value("pubmed", ATTACHMENT)  # 名单外的来源不管
+    assert not ct.has_contact_value("arxiv", ATTACHMENT)  # 名单外的来源不管
     assert not ct.has_contact_value("cde", ct.clean_markdown(ATTACHMENT, contact_source="cde")["text"])
     assert not ct.has_contact_value("sec_filings", ct.clean_markdown(COVER, source_id="sec_filings")["text"])
     assert not ct.has_contact_value("cde", "")

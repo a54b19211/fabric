@@ -286,4 +286,4 @@ def test_a_follow_up_contact_sentence_in_the_protocol_is_not_contact_information
 
 def test_other_sources_keep_their_emails():
     page = "# 公告\n\n咨询邮箱 test@example.invalid\n"
-    assert "test@example.invalid" in ct.clean_markdown(page, source_id="pubmed")["text"]  # 名单外的来源不动
+    assert "test@example.invalid" in ct.clean_markdown(page, source_id="arxiv")["text"]  # 名单外的来源不动

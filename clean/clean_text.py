@@ -466,22 +466,25 @@ _ONLY_LABEL = re.compile(r"\s*(?:\*\*[^*]{1,30}\*\*)?\s*[:：]?\s*|[\s;；,，�
 # 和北美 3-3-4 位、香港 (852) 4-4 位的（(650) 225-1000、(650 ) 225-1000、650.225.1000、1-800-438-1985、(852) 2522 1234）。
 # T1-01 12-02 18:46 送库抽检补：+ 和国家码之间带空格的（20-F 封面“Tel: + 45 1234 5678”，只认空格、连字符分隔，
 # 不认小数点，免得把“+ 1.23456”这类数当电话），国家码后带“(0)”的（+46 (0)8 123 4567），全角括号的区号
-# （（010）12345678－123），紧跟“电话”标签的号码（电话：12345678、电话： 12345678-123、监督电话：0571- 12345678、
-# 电话12345；只在“电话”两字后面认，免得误伤别的数）。
-# phirda 另两栏（公众号文章稿末“商务合作 姓名 手机号”）、bioRxiv / medRxiv（通讯作者邮箱）也进名单。
+# （（010）12345678－123），紧跟“电话 / 传真 / Tel / Telephone / Phone / Fax”标签的整串号码（电话：12345678-123、
+# 监督电话：0571- 12345678、Tel：010--12345678、Tel.: + 41 - 61 - 688-1111；只去标签后面那串，标签照留；
+# 英文标签要是整词）。
+# phirda 另两栏（公众号文章稿末“商务合作 姓名 手机号”）、bioRxiv / medRxiv / PubMed（通讯作者邮箱）也进名单。
 # 带公告头的附件（nmpa、cde 的 Word、Excel 附件，clean_stage.attachment_with_parent）也按所属来源去值（contact_source）；
 # 不经清洗的附件正文（附件解析层原样）由送库一侧兜底：还带邮箱、电话的不进知识库（store.index_publication）。
 CONTACT_VALUE_SOURCES = frozenset({
     "cde_ctr", "chictr", "nmpa", "cde", "fda_crl", "fda_drug_safety", "fda_press", "phirda_policy",
     "phirda_healthcare_reform", "phirda_industry", "phirda_rd", "sec_filings", "sec_8k", "hkex_reports", "roche",
-    "rss_press", "biorxiv", "medrxiv"})
+    "rss_press", "biorxiv", "medrxiv", "pubmed"})
 _CONTACT_VALUE = re.compile(
-    r"[（(]0\d{2,3}[）)][-－\s]?\d{7,8}(?:[-－转]\d{1,5})?(?![\d-])|"  # 放在最前：分机号连同全角“－”一起去
+    # 标签后的整串号码：只去命名组 v（_value_span），标签留着；匹配从标签起，比从号码起的写法靠左，先认它
+    r"(?:电话|传真|(?<![A-Za-z])(?i:Telephone|Tel|Phone|Fax)(?![A-Za-z]))\.?[ \t]*[：:]?[ \t]*"
+    r"(?P<v>[（(]?(?:\+[ \t]?)?\d[\d \t()（）+\-－]{5,}\d)|"
+    r"[（(]0\d{2,3}[）)][-－\s]?\d{7,8}(?:[-－转]\d{1,5})?(?![\d-])|"  # 分机号连同全角“－”一起去
     + _CTR_VALUE.pattern
     + r"|(?<![\w+.-])\+\d{1,3}(?:\s?\(0\))?[\s.\-]?\(?\d{1,4}\)?[\s.\-]?\d{2,4}[\s.\-]?\d{2,4}(?:[\s.\-]?\d{2,4})?"
       r"(?![\d-])"
     + r"|(?<![\w+.-])\+ \d{1,3}[ \-]\(?\d{1,4}\)?[ \-]?\d{2,4}[ \-]?\d{2,4}(?:[ \-]?\d{2,4})?(?![\d.-])"
-    + r"|(?:(?<=电话)|(?<=电话[：:])|(?<=电话[：:] )|(?<=电话 ))(?:\d{3,4}[-－] ?)?\d{5,8}(?:[-－转]\d{1,5})?(?![\d-])"
     + r"|(?<![\w.-])(?:1[\s.\-])?(?:\(\s?\d{3}\s?\)\s?|\d{3}[\s.\-])\d{3,4}[\s.\-]\d{4}(?![\d-])")
 
 
@@ -493,14 +496,24 @@ def has_contact_value(source_id, body):
     return any(pattern.search(line) for line in body.splitlines())
 
 
+def _value_span(m):
+    """要去的那一截：带命名组 v 的写法（标签 + 号码）只去号码，其余整段匹配。"""
+    return m.span("v") if "v" in m.re.groupindex and m.group("v") is not None else m.span()
+
+
+def _without_value(m):
+    start, end = _value_span(m)
+    return m.group(0)[:start - m.start()] + m.group(0)[end - m.start():]
+
+
 def _ctr_value_pieces(line, offset, pattern=_CTR_VALUE):
     """这一行没有邮箱、电话是 None；否则 [(片, 起点)]：值的位置换成一个空行（和删模板行一样断段），两边的片照留，
     每一片仍是原文里的连续区间。只剩“**标签**:”或标点的片不要。表格行（| 开头）不断行，只把值去掉。"""
-    spans = [m.span() for m in pattern.finditer(line)]
+    spans = [_value_span(m) for m in pattern.finditer(line)]
     if not spans:
         return None
     if line.lstrip().startswith("|"):
-        return [(pattern.sub("", line), offset)]
+        return [(pattern.sub(_without_value, line), offset)]
     pieces, pos = [], 0
     for start, end in spans:
         pieces += [(line[pos:start], offset + pos), ("", offset + start)]
