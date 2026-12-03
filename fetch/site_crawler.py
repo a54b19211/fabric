@@ -52,6 +52,7 @@ from fetch.pagination import make_driver, same_site
 from fetch.web_client import download_pdf, fetch_page
 from fetch.windows import GROUP_LIMIT
 from store.record_models import (
+    MAX_RECORD_BYTES,
     ArchiveRecord,
     DupRow,
     EntrySkipped,
@@ -195,6 +196,13 @@ def _sha256_file(path: str) -> tuple[str, int]:
 def _on_site(site, url) -> bool:
     """url 的主机是站点主机（站点配置里 url_pattern 的主机部分，如 "fda.gov/news-events/..." 取 "fda.gov"）或它的子域。"""
     return same_site(SITE_PROFILES[site].get("url_pattern"), url)
+
+
+def _too_big(parsed, raw) -> bool:
+    """站点记录写成原件后会不会超过单条上限：解析结果里的正文和接口原始字段各算一遍（_record 里两样都存）。"""
+    size = len(json.dumps(raw, ensure_ascii=False).encode("utf-8")) if raw is not None else 0
+    size += len((parsed.get("markdown") or "").encode("utf-8"))
+    return size > MAX_RECORD_BYTES
 
 
 def _record(record_id, data) -> ArchiveRecord:
@@ -468,6 +476,11 @@ class _Reader:
         if record_page:
             self.budget.need_record()
         links = _links(parsed)
+        if record_page and _too_big(parsed, raw):
+            # 单条原件超过上限（MAX_RECORD_BYTES）：记为读不到、写明原因，接着读下一条；以前整段失败，回填卡在这一条上
+            self.skip(ItemUnreadable(parsed.get("source_url") or record_id,
+                                     f"单条原件超过 {MAX_RECORD_BYTES // 1024} KB 上限，没存（record_id {record_id}）"))
+            return
         if record_page:
             record = _record(record_id, {
                 "schema_version": RECORD_SCHEMA,

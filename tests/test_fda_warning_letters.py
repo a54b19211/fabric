@@ -68,6 +68,15 @@ def test_other_sources_untouched():
     assert "Mr. Sample" in clean_markdown(text, source_id="ema")["text"]
 
 
+def test_a_record_over_the_size_limit_is_unread_not_a_failed_run():
+    from fetch import site_crawler as sc
+    from store.record_models import MAX_RECORD_BYTES
+
+    big = {"uuid": "u1", "markdown": "x" * (MAX_RECORD_BYTES // 2 + 10), "source_url": "https://api.fda.gov/x"}
+    assert sc._too_big(big, {"spl": "y" * (MAX_RECORD_BYTES // 2 + 10)})
+    assert not sc._too_big({"markdown": "short"}, {"a": 1})
+
+
 def test_every_request_waits_for_the_30_second_gate(monkeypatch):
     waits, got = [], []
     monkeypatch.setattr(rate, "wait", lambda group, seconds, spread=0.0: waits.append((group, seconds)))
