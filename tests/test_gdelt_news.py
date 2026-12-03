@@ -127,7 +127,7 @@ def test_gdelt_confirmed_empty_response_is_distinct_from_failure(monkeypatch):
     assert (receipt["status"], receipt["returned"], receipt["start"]) == ("read", 0, None)
 
 
-LIMITED = "Please limit requests to one every 5 seconds or contact kalev.leetaru5@gmail.com for larger queries."
+LIMITED = "Please limit requests to one every 5 seconds or contact gdelt-contact@example.invalid for larger queries."
 
 
 def test_gdelt_429_waits_the_interval_it_names_and_asks_again(monkeypatch, waits):

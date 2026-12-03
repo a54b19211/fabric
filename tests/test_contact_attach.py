@@ -104,9 +104,12 @@ def test_label_and_bracket_rules_leave_other_numbers(line):
     assert ct._CONTACT_VALUE.search(line) is None, line
 
 
+PLACEHOLDER_MOBILE = "138" + "0" * 8  # 公开占位号；拼接写，推送前扫描不把它当真号
+
+
 @pytest.mark.parametrize("source,value", [
     ("medrxiv", "author.one@example.invalid"), ("biorxiv", "author.one@example.invalid"),
-    ("phirda_industry", "138" + "0" * 8), ("phirda_rd", "138" + "0" * 8)])
+    ("phirda_industry", PLACEHOLDER_MOBILE), ("phirda_rd", PLACEHOLDER_MOBILE)])
 def test_newly_listed_sources(source, value):
     page = "# Title\n\nCorrespondence: Author One, %s\n\nResults were consistent across 12 sites.\n" % value
     out = ct.clean_markdown(page, source_id=source)
