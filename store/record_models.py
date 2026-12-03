@@ -17,6 +17,15 @@ PARSER_VERSION = "datafabric.history.projection.v1"
 Mode = Literal["current", "operational_replay", "public_history_reconstruction"]
 RecordKind = Literal["trial", "program", "outcome", "document", "graph"]
 MAX_RECORD_BYTES = 1024 * 1024
+# 按来源放宽的单条原件上限（站点插件存原件时用，fetch.site_crawler）。美国完整说明书（openFDA drug/label）有的一份连正文带接口
+# 原始字段超过 1 MB（12-03 回填遇到），只给这一个来源放宽到 10 MB；其余来源都是 MAX_RECORD_BYTES
+RECORD_BYTES_BY_SOURCE = {"fda_api_drug_label": 10 * 1024 * 1024}
+LARGEST_RECORD_BYTES = max([MAX_RECORD_BYTES, *RECORD_BYTES_BY_SOURCE.values()])
+
+
+def record_limit(source_id: str | None) -> int:
+    """这个来源一条原件最多多少字节。"""
+    return RECORD_BYTES_BY_SOURCE.get(source_id or "", MAX_RECORD_BYTES)
 MAX_IMPORT_BYTES = 16 * 1024 * 1024
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
@@ -218,7 +227,7 @@ class ArchiveRecord(Model):
 
     source_record_id: str = Field(min_length=1, max_length=400)
     record_kind: RecordKind
-    raw_content: str = Field(min_length=2, max_length=MAX_RECORD_BYTES)
+    raw_content: str = Field(min_length=2, max_length=LARGEST_RECORD_BYTES)
     raw_media_type: Literal["application/json", "application/xml"] = "application/json"
 
     @field_validator("source_record_id")
@@ -230,8 +239,10 @@ class ArchiveRecord(Model):
 
     @field_validator("raw_content")
     @classmethod
-    def byte_bound(cls, value):
-        if len(value.encode("utf-8")) > MAX_RECORD_BYTES:
+    def byte_bound(cls, value, info):
+        # 上限默认 MAX_RECORD_BYTES；按来源放宽的由建原件的地方经 context={"max_bytes": …} 给（fetch.site_crawler._record）
+        limit = min((info.context or {}).get("max_bytes") or MAX_RECORD_BYTES, LARGEST_RECORD_BYTES)
+        if len(value.encode("utf-8")) > limit:
             raise ValueError("单条原件超过读取预算")
         return value
 

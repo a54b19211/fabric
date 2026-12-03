@@ -61,6 +61,7 @@ from store.record_models import (
     GroupStart,
     ItemUnreadable,
     ReRead,
+    record_limit,
     source_time,
 )
 
@@ -198,18 +199,24 @@ def _on_site(site, url) -> bool:
     return same_site(SITE_PROFILES[site].get("url_pattern"), url)
 
 
-def _too_big(parsed, raw) -> bool:
-    """站点记录写成原件后会不会超过单条上限：解析结果里的正文和接口原始字段各算一遍（_record 里两样都存）。"""
+def _size_of(parsed, raw) -> int:
+    """站点记录写成原件后大约多少字节：解析结果里的正文和接口原始字段各算一遍（_record 里两样都存）。"""
     size = len(json.dumps(raw, ensure_ascii=False).encode("utf-8")) if raw is not None else 0
-    size += len((parsed.get("markdown") or "").encode("utf-8"))
-    return size > MAX_RECORD_BYTES
+    return size + len((parsed.get("markdown") or "").encode("utf-8"))
 
 
-def _record(record_id, data) -> ArchiveRecord:
-    return ArchiveRecord(
-        source_record_id=record_id,
-        record_kind="document",
-        raw_content=json.dumps(data, ensure_ascii=False, sort_keys=True),
+def _too_big(parsed, raw, limit: int = MAX_RECORD_BYTES) -> bool:
+    return _size_of(parsed, raw) > limit
+
+
+OVERSIZE_REASON = "单条原件超过"  # 读不到的原因以这几个字开头（12-03 第一版写的是“单条原件超过 1024 KB 上限”，同一个开头）；ops/ledger.py 按它数“超上限没存的原件”
+
+
+def _record(record_id, data, limit: int = MAX_RECORD_BYTES) -> ArchiveRecord:
+    return ArchiveRecord.model_validate(
+        {"source_record_id": record_id, "record_kind": "document",
+         "raw_content": json.dumps(data, ensure_ascii=False, sort_keys=True)},
+        context={"max_bytes": limit},
     )
 
 
@@ -476,13 +483,17 @@ class _Reader:
         if record_page:
             self.budget.need_record()
         links = _links(parsed)
-        if record_page and _too_big(parsed, raw):
-            # 单条原件超过上限（MAX_RECORD_BYTES）：记为读不到、写明原因，接着读下一条；以前整段失败，回填卡在这一条上
+        limit = record_limit(self.site)
+        if record_page and _too_big(parsed, raw, limit):
+            # 单条原件超过这个来源的上限：记为读不到、写明大小和记录号，接着读下一条；以前整段失败，回填卡在这一条上
+            extra = parsed.get("extra") or {}
             self.skip(ItemUnreadable(parsed.get("source_url") or record_id,
-                                     f"单条原件超过 {MAX_RECORD_BYTES // 1024} KB 上限，没存（record_id {record_id}）"))
+                                     f"{OVERSIZE_REASON}上限（{_size_of(parsed, raw) // 1024} KB > {limit // 1024} KB），没存"
+                                     f"（record_id {record_id}；set_id {extra.get('spl_set_id') or '—'}；"
+                                     f"标题 {(parsed.get('title') or '')[:60]}）"))
             return
         if record_page:
-            record = _record(record_id, {
+            record = _record(record_id, limit=limit, data={
                 "schema_version": RECORD_SCHEMA,
                 "role": "site_record",
                 "site": self.site,

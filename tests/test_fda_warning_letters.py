@@ -77,6 +77,23 @@ def test_a_record_over_the_size_limit_is_unread_not_a_failed_run():
     assert not sc._too_big({"markdown": "short"}, {"a": 1})
 
 
+def test_only_the_label_source_gets_a_larger_record_limit():
+    import pytest
+    from pydantic import ValidationError
+
+    from fetch import site_crawler as sc
+    from store.record_models import MAX_RECORD_BYTES, ArchiveRecord, record_limit
+
+    assert record_limit("fda_api_drug_label") == 10 * 1024 * 1024
+    assert record_limit("fda_press") == record_limit(None) == MAX_RECORD_BYTES
+    two_mb = {"text": "z" * (2 * 1024 * 1024)}
+    assert sc._record("r1", two_mb, limit=record_limit("fda_api_drug_label")).source_record_id == "r1"
+    with pytest.raises(ValidationError):
+        sc._record("r1", two_mb, limit=record_limit("fda_press"))
+    with pytest.raises(ValidationError):  # 不带上下文直接建：还是 1 MB
+        ArchiveRecord(source_record_id="r1", record_kind="document", raw_content="z" * (MAX_RECORD_BYTES + 1))
+
+
 def test_every_request_waits_for_the_30_second_gate(monkeypatch):
     waits, got = [], []
     monkeypatch.setattr(rate, "wait", lambda group, seconds, spread=0.0: waits.append((group, seconds)))

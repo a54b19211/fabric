@@ -363,6 +363,34 @@ def long_tasks(cfg: dict, now: datetime, new_24h: dict) -> list[dict]:
 # ---------------------------------------------------------------- ③ 清洗和附件
 
 
+def oversize(conn) -> dict:
+    """超过单条原件上限、记为读不到的原件（fetch.site_crawler 写进读取回执 unread_items，原因以 OVERSIZE_REASON 开头）：
+    一共遇到过几份、其中现在还没存的（这个记录号在来源里一个版本都没有）是哪些。补读前后都按这个数。"""
+    from sqlalchemy import text
+
+    from fetch.site_crawler import OVERSIZE_REASON
+
+    rows = conn.execute(text(
+        "SELECT r.source_id, u->>'reason' AS reason FROM fabric_runs r, "
+        "jsonb_array_elements(COALESCE(r.coverage->'unread_items', '[]'::jsonb)) u "
+        "WHERE u->>'reason' LIKE :p"), {"p": OVERSIZE_REASON + "%"}).mappings().all()
+    seen = {}
+    for r in rows:
+        found = re.search(r"record_id ([0-9a-f-]{36})", r["reason"] or "")
+        if found:
+            seen[(r["source_id"], found.group(1))] = r["reason"]
+    missing = []
+    for (source, rid), reason in sorted(seen.items()):
+        stored = conn.execute(text("SELECT 1 FROM fabric_versions WHERE source_id = :s AND source_record_id = :r LIMIT 1"),
+                              {"s": source, "r": rid}).first()
+        if not stored:
+            missing.append({"source": source, "record_id": rid, "reason": reason})
+    by_source = {}
+    for source, _ in seen:
+        by_source[source] = by_source.get(source, 0) + 1
+    return {"seen": len(seen), "seen_by_source": by_source, "missing": missing}
+
+
 def cleaning(conn) -> dict:
     from sqlalchemy import text
 
@@ -516,16 +544,19 @@ def build(conn, mapping: dict, cfg: dict, atlas_versions_path: str, now: datetim
     counts = atlas_counts()
     by_atlas = atlas_by_source(conn, atlas_versions_path)
     kb = knowledge_base(conn)
+    big = oversize(conn)
     net_of = {r["source"]: r["net"] for r in ori["sources"]}
     net_of["fabric_registry_history"] = ori["registry_history"]["trials"]
     red = [f"{t['name']}：{x}" for t in tasks for x in t["red"]] + red_collect(rec) + red_clean(cl) + red_downstream(counts, by_atlas, kb)
+    if big["missing"]:
+        red.append(f"{len(big['missing'])} 份原件超过单条上限没存（明细见 ① 末尾）")
     consumed = (by_atlas.get("records") or {}) if by_atlas.get("ok") else {}
     not_in_atlas = [r for r in ori["sources"] if r["net"] > 0 and not consumed.get(r["source"])]
     domains = domain_table(mapping, net_of, consumed)
     return {"generated_at": now.isoformat(), "day": now.astimezone(BEIJING).date().isoformat(), "originals": ori, "reconciliation": rec,
             "long_tasks": tasks, "cleaning": cl, "atlas": {"counts": counts, "by_source": by_atlas}, "knowledge_base": kb,
             "not_in_atlas": [{"source": r["source"], "name": r["name"], "net": r["net"]} for r in not_in_atlas],
-            "domains": domains, "red": red}
+            "domains": domains, "red": red, "oversize": big}
 
 
 def domain_table(mapping: dict, net_of: dict, consumed: dict) -> dict:
@@ -627,6 +658,16 @@ def md_originals(o: dict, rec: dict) -> list[str]:
     return lines + [""]
 
 
+def md_oversize(big: dict | None) -> list[str]:
+    """超上限没存的原件：遇到过几份、现在还缺几份、缺的是哪些（不悄悄缺着）。"""
+    if not big:
+        return []
+    by = "、".join(f"{s} {n} 份" for s, n in sorted(big["seen_by_source"].items())) or "无"
+    lines = [f"- 超过单条原件上限、记为读不到的：一共遇到 {fmt(big['seen'])} 份（{by}），现在还没存 {fmt(len(big['missing']))} 份。"]
+    lines += [f"  - {m['source']}：{m['reason']}" for m in big["missing"][:50]]
+    return lines + [""]
+
+
 def md_tasks(tasks: list[dict]) -> list[str]:
     lines = ["## ② 实时运行和长任务", "", "| 任务 | 在跑 | 进度 | 速率 | 预计完成 | 红灯 |", "|---|---|---|---|---|---|"]
     for t in tasks:
@@ -691,7 +732,7 @@ def markdown(led: dict) -> str:
              "每天由定时器自动写，替代手工改交接页 01-现状里的采集部分。只读库、日志和账本，不碰在跑的进程。"
              "数和家底页同一份快照、同一套口径（对账按入口，Europe PMC 按专题剥掉时间窗后各数各的）。零写零，没做到的写“还没做到”。", "",
              "## 红灯", ""] + ([f"- 【红灯】{x}" for x in led["red"]] or ["- 没有"]) + [""]
-    lines += md_originals(led["originals"], led["reconciliation"]) + md_tasks(led["long_tasks"]) + md_cleaning(led["cleaning"], name_of)
+    lines += md_originals(led["originals"], led["reconciliation"]) + md_oversize(led.get("oversize")) + md_tasks(led["long_tasks"]) + md_cleaning(led["cleaning"], name_of)
     lines += md_downstream(led) + md_domains(led["domains"])
     return "\n".join(lines)
 
